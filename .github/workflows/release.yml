@@ -24,8 +24,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install NASM
         shell: pwsh
+        env:
+          NASM_ZIP_SHA256: 3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6
         run: |
-          curl.exe -fsSL --retry 3 -o nasm.zip "https://www.nasm.us/pub/nasm/releasebuilds/$env:NASM_VERSION/win64/nasm-$env:NASM_VERSION-win64.zip"
+          curl.exe -fsSL --retry 5 --retry-connrefused -o nasm.zip "https://www.nasm.us/pub/nasm/releasebuilds/$env:NASM_VERSION/win64/nasm-$env:NASM_VERSION-win64.zip"
+          if ((Get-FileHash nasm.zip -Algorithm SHA256).Hash -ne $env:NASM_ZIP_SHA256) { throw "NASM download checksum mismatch" }
           Expand-Archive nasm.zip -DestinationPath $env:RUNNER_TEMP
           Add-Content $env:GITHUB_PATH "$env:RUNNER_TEMP\nasm-$env:NASM_VERSION"
       - name: Build
@@ -46,9 +49,17 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Build NASM (needed for the Intel slice)
+        env:
+          NASM_SRC_SHA256: 1412a1c760bbd05db026b6c0d1657affd6631cd0a63cddb6f73cc6d4aa616148
         run: |
-          curl -fsSL --retry 3 "https://www.nasm.us/pub/nasm/releasebuilds/$NASM_VERSION/nasm-$NASM_VERSION.tar.xz" | tar xJ -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP/nasm-$NASM_VERSION"
+          cd "$RUNNER_TEMP"
+          # nasm.us is sometimes unreachable from GitHub's runners; Debian mirrors the identical tarball.
+          upstream="https://www.nasm.us/pub/nasm/releasebuilds/$NASM_VERSION/nasm-$NASM_VERSION.tar.xz"
+          mirror="https://deb.debian.org/debian/pool/main/n/nasm/nasm_$NASM_VERSION.orig.tar.xz"
+          curl -fsSL --retry 3 --retry-connrefused -o nasm.tar.xz "$upstream" || curl -fsSL --retry 5 -o nasm.tar.xz "$mirror"
+          echo "$NASM_SRC_SHA256  nasm.tar.xz" | shasum -a 256 -c -
+          tar xJf nasm.tar.xz
+          cd "nasm-$NASM_VERSION"
           ./configure > /dev/null
           make -j"$(sysctl -n hw.ncpu)" nasm > /dev/null
           ./nasm -v
