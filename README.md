@@ -135,6 +135,11 @@ the next keyframe instead of showing corrupted video. To see how it copes, set
 repair data grows (up to 60%) whenever a frame is still lost and shrinks again
 after a clean stretch.
 
+While the screen is still, the host resends the picture about ten times a
+second. An unchanged picture is only a few bytes, and it keeps the stream from
+going silent; a silent stream made input seem to stop (for example with Beam
+minimized on the host).
+
 The stats overlay (Ctrl+Alt+Shift+S) explains hitches: frames carry the host's
 capture time, so each long gap between pictures is attributed to the network,
 an unrepairable loss, the host, or this computer, and a graph shows recent

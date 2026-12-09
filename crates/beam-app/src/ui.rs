@@ -612,15 +612,34 @@ fn streaming(ctx: &egui::Context, beam: &mut Beam) {
             stream.stutter_tip_until = Some(now + Duration::from_secs(15));
         }
     }
-    if stream.stutter_tip_until.is_some_and(|t| Instant::now() < t) && !stream.menu && beam.airdrop.state() == Pause::Off {
-        egui::Area::new(Id::new("stutter-tip")).anchor(Align2::CENTER_TOP, vec2(0.0, 14.0)).interactable(false).show(ctx, |ui| {
-            overlay_frame().corner_radius(CornerRadius::same(20)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    theme::status_dot(ui, theme::WARN);
-                    let text = format!("AirDrop is making this Mac's Wi-Fi stutter  ·  {} + M to fix it", hotkey_label());
-                    ui.label(RichText::new(text).color(theme::TEXT).size(13.5));
+    // A controller was connected here, but the host can't receive controllers.
+    let pads = beam.gamepads.connected().len();
+    if pads > stream.pads_seen && !stream.view_only && !stream.session.welcome.gamepads_supported {
+        stream.pad_tip_until = Some(Instant::now() + Duration::from_secs(12));
+    }
+    stream.pads_seen = pads;
+
+    let mut tips = Vec::new();
+    if stream.pad_tip_until.is_some_and(|t| Instant::now() < t) {
+        tips.push(format!(
+            "{} can't receive controllers yet: on {}, click Install controller driver under This computer",
+            stream.target.name, stream.target.name
+        ));
+    }
+    if stream.stutter_tip_until.is_some_and(|t| Instant::now() < t) && beam.airdrop.state() == Pause::Off {
+        tips.push(format!("AirDrop is making this Mac's Wi-Fi stutter  ·  {} + M to fix it", hotkey_label()));
+    }
+    if !tips.is_empty() && !stream.menu {
+        egui::Area::new(Id::new("tips")).anchor(Align2::CENTER_TOP, vec2(0.0, 14.0)).interactable(false).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            for text in tips {
+                overlay_frame().corner_radius(CornerRadius::same(20)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        theme::status_dot(ui, theme::WARN);
+                        ui.label(RichText::new(text).color(theme::TEXT).size(13.5));
+                    });
                 });
-            });
+            }
         });
         ctx.request_repaint_after(Duration::from_millis(500));
     }
@@ -741,11 +760,12 @@ fn frame_graph(ui: &mut Ui, samples: &[beam_client::FrameSample]) {
 }
 
 fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats, fullscreen: bool) {
-    let (name, quality, host_ip, stutter_seen) = match &beam.screen {
+    let (name, quality, host_ip, stutter_seen, pads_unsupported) = match &beam.screen {
         Screen::Streaming(s) => {
             let w = &s.session.welcome;
             let q = format!("{}×{} · {} fps · {} Mbps", w.width, w.height, w.fps, w.bitrate_kbps / 1000);
-            (s.target.name.clone(), q, s.host_ip, s.stutter.seen())
+            let pads_unsupported = !w.gamepads_supported && !s.view_only && !beam.gamepads.connected().is_empty();
+            (s.target.name.clone(), q, s.host_ip, s.stutter.seen(), pads_unsupported)
         }
         _ => return,
     };
@@ -770,6 +790,14 @@ fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats,
                 stats_lines(ui, stats);
             });
             ui.add_space(14.0);
+            if pads_unsupported {
+                note(
+                    ui,
+                    theme::WARN,
+                    &format!("{name} can't receive controllers yet. On {name}, click Install controller driver under This computer; controllers start working within a few seconds."),
+                );
+                ui.add_space(14.0);
+            }
             if cfg!(target_os = "macos") && (beam.airdrop.state() != Pause::Off || host_ip.is_some_and(crate::wifi::awdl_risk)) {
                 let why = if stutter_seen {
                     "AirDrop and Handoff keep pausing this Mac's Wi-Fi for a moment. That's the stutter you see."

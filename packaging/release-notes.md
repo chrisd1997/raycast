@@ -1,10 +1,11 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
-## What's new in 0.4.3
+## What's new in 0.4.4
 
-* **Beam keeps a log**, for tracking down problems: *Settings → Show log*. On a Mac it's at `~/Library/Logs/Beam/beam.log`, on Windows at `%LOCALAPPDATA%\Beam\logseam.log`.
-* While streaming, both computers add a line every 5 seconds. The computer you're using counts the mouse movements, keys and clicks it sent and the pictures it showed. The computer being streamed counts what it received and the pictures it sent, plus any input Windows refused. Changes to focus, full screen and mouse capture are logged too, and so are stalls of the window. Comparing the two logs shows where input goes missing.
-* Works with 0.4.0 and later.
+* **Input no longer stops when Beam is minimized on the computer you're streaming.** While Beam's window was visible, its live stats kept changing the screen, so pictures kept flowing. Minimized, a still screen sent nothing, and input from the other computer seemed to stop until that computer's own mouse moved. Now a still screen is resent about ten times a second. An unchanged picture is only a few bytes.
+* **Clear notice when controllers can't be used.** If you connect a controller during a stream and the computer you're streaming doesn't have the controller driver yet, Beam says so at the top of the stream and in the menu. On that computer, click *Install controller driver* under *This computer*. Controllers start working within a few seconds, without reconnecting.
+* Beam keeps a log, for tracking down problems: *Settings → Show log* (new in 0.4.3).
+* Works with 0.4.0 and later. Update the computer you stream **from** to get the minimize fix.
 
 ## What's new in 0.4.2
 

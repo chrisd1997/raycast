@@ -77,6 +77,10 @@ pub struct Stream {
     pub stutter: crate::wifi::StutterWatch,
     /// Show the "AirDrop is causing stutter" tip until then.
     pub stutter_tip_until: Option<Instant>,
+    /// Controllers connected here, last time we looked (to spot new ones).
+    pub pads_seen: usize,
+    /// Show "the host can't receive controllers" until then.
+    pub pad_tip_until: Option<Instant>,
     log: StreamLog,
     mouse: (f64, f64),
     scroll: (f64, f64),
@@ -336,6 +340,7 @@ impl Beam {
                     self.gamepads.set_sink(session.gamepad_sink());
                 }
                 let host_ip = session.host_ip();
+                let pads_seen = self.gamepads.connected().len();
                 self.screen = Screen::Streaming(Box::new(Stream {
                     session,
                     target: Target { name, ..target },
@@ -347,6 +352,8 @@ impl Beam {
                     host_ip,
                     stutter: Default::default(),
                     stutter_tip_until: None,
+                    pads_seen,
+                    pad_tip_until: None,
                     log: StreamLog::new(),
                     mouse: (0.0, 0.0),
                     scroll: (0.0, 0.0),

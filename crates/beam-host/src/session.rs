@@ -425,6 +425,12 @@ fn run_video(
     // each pass refines the detail the encoder had to drop while things moved.
     const REFRESH_FRAMES: u32 = 10;
     let mut refresh_left: u32 = 0;
+    // While the screen is still, resend the picture this often. A stream that
+    // goes completely quiet lets the path to the viewer doze off (input then
+    // seemed to stop until the host's own mouse moved, e.g. with Beam's window
+    // minimized, when nothing on screen changes). An unchanged picture encodes
+    // to a few bytes.
+    const KEEPALIVE: Duration = Duration::from_millis(100);
     // A summary in the log every few seconds, to see where input goes missing.
     let mut summary_at = Instant::now();
     let mut frames_sent: u32 = 0;
@@ -444,7 +450,7 @@ fn run_video(
         }
         let since = last_encode.map_or(interval, |t| t.elapsed());
         let busy = dirty || refresh_left > 0;
-        let wait = if busy { interval.saturating_sub(since) } else { Duration::from_millis(100) };
+        let wait = if busy { interval.saturating_sub(since) } else { KEEPALIVE.saturating_sub(since).max(Duration::from_millis(1)) };
         match cap.acquire(wait) {
             Ok(true) => {
                 dirty = true;
@@ -465,6 +471,9 @@ fn run_video(
         if ctl.keyframe.swap(false, Ordering::SeqCst) {
             force_key = true;
             dirty = true;
+        }
+        if !dirty && refresh_left == 0 && last_encode.is_some_and(|t| t.elapsed() >= KEEPALIVE) {
+            refresh_left = 1;
         }
         let since = last_encode.map_or(interval, |t| t.elapsed());
         if !(dirty || refresh_left > 0) || since + slack < interval {
