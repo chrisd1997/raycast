@@ -208,8 +208,22 @@ fn share_card(ui: &mut Ui, beam: &mut Beam) {
             note(ui, theme::BAD, err);
         }
         for hint in beam_host::platform_hints() {
-            ui.add_space(6.0);
-            note(ui, theme::WARN, &hint);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                theme::status_dot(ui, theme::WARN);
+                ui.label(theme::dim(&hint.text));
+                if let Some(url) = hint.settings_url {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::button(ui, ButtonKind::Secondary, "Open Settings").clicked() {
+                            open_system_settings(url);
+                        }
+                    });
+                }
+            });
+        }
+        if !beam_host::platform_hints().is_empty() {
+            // Permissions can be granted while Beam is open; keep checking.
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
     });
 }
@@ -248,6 +262,16 @@ fn controller_driver_row(ui: &mut Ui, driver: &crate::driver::DriverInstaller) {
     if let State::Failed(e) = &state {
         ui.label(RichText::new(e).color(theme::BAD).size(13.0));
     }
+}
+
+/// Opens a System Settings page (macOS `x-apple.systempreferences:` URL).
+fn open_system_settings(url: &str) {
+    #[cfg(target_os = "macos")]
+    if let Err(e) = std::process::Command::new("/usr/bin/open").arg(url).spawn() {
+        log::warn!("couldn't open System Settings: {e}");
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = url;
 }
 
 fn note(ui: &mut Ui, color: Color32, text: &str) {

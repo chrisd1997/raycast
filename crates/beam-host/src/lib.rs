@@ -75,6 +75,7 @@ impl Host {
         #[cfg(target_os = "macos")]
         if capture::macos_at_least(12, 3) {
             capture::request_permission();
+            input::request_accessibility();
         }
 
         let listener = TcpListener::bind(("0.0.0.0", CONTROL_PORT))
@@ -236,9 +237,17 @@ pub fn random_pin() -> String {
     format!("{:06}", rand::random_range(0..1_000_000u32))
 }
 
+/// Something the user must do before this computer can be fully shared.
+#[derive(Debug, Clone)]
+pub struct PlatformHint {
+    pub text: String,
+    /// System Settings page that fixes it, if there is one.
+    pub settings_url: Option<&'static str>,
+}
+
 /// Things the user may need to do before this computer can be shared
 /// (e.g. macOS privacy permissions). Empty when everything is in place.
-pub fn platform_hints() -> Vec<String> {
+pub fn platform_hints() -> Vec<PlatformHint> {
     #[cfg(target_os = "macos")]
     {
         capture::macos_permission_hints()

@@ -109,22 +109,27 @@ pub fn request_permission() {
     }
 }
 
-pub fn permission_hints() -> Vec<String> {
+pub fn permission_hints() -> Vec<crate::PlatformHint> {
+    use crate::PlatformHint;
     let mut hints = Vec::new();
     if !macos_at_least(12, 3) {
-        hints.push("Sharing a Mac needs macOS 12.3 or newer. This Mac can still connect to other computers.".into());
+        hints.push(PlatformHint {
+            text: "Sharing a Mac needs macOS 12.3 or newer. This Mac can still connect to other computers.".into(),
+            settings_url: None,
+        });
         return hints;
     }
-    if !CGPreflightScreenCaptureAccess() {
-        hints.push(
-            "Allow Beam under System Settings → Privacy & Security → Screen Recording, then restart Beam.".into(),
-        );
-    }
     if !crate::input::accessibility_trusted() {
-        hints.push(
-            "Allow Beam under System Settings → Privacy & Security → Accessibility so the other computer can use the keyboard and mouse."
-                .into(),
-        );
+        hints.push(PlatformHint {
+            text: "Turn on Beam under Accessibility so the other computer can use this Mac's mouse and keyboard.".into(),
+            settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
+        });
+    }
+    if !CGPreflightScreenCaptureAccess() {
+        hints.push(PlatformHint {
+            text: "Turn on Beam under Screen Recording so others can see this Mac's screen, then restart Beam.".into(),
+            settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"),
+        });
     }
     hints
 }

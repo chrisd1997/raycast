@@ -207,6 +207,12 @@ pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr
         return;
     }
 
+    #[cfg(target_os = "macos")]
+    if !crate::input::accessibility_trusted() {
+        log::warn!("Accessibility permission is missing: the client's keyboard and mouse will be ignored");
+        crate::input::request_accessibility();
+    }
+
     *shared.session.lock().unwrap() = Some(ctl.clone());
     {
         let mut status = shared.status.lock().unwrap();

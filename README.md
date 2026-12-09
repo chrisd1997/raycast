@@ -63,7 +63,7 @@ needs no token.
 
 | | Windows | macOS |
 |---|---|---|
-| Share (host) | Allow Beam through Windows Firewall when asked (Private networks). | Allow **Screen Recording** and **Accessibility** in System Settings → Privacy & Security. Sound needs macOS 14.2+. |
+| Share (host) | Allow Beam through Windows Firewall when asked (Private networks). | Allow **Accessibility** (mouse and keyboard) and **Screen Recording** when macOS asks; Beam's home screen has **Open Settings** buttons for anything missing. Releases are signed with a fixed certificate, so these stay allowed across updates. Sound needs macOS 14.2+. |
 | Controllers on the host | Click **Install controller driver** on Beam's home screen (Windows asks for permission once). It installs [ViGEmBus](https://github.com/nefarius/ViGEmBus), the signed driver Sunshine also uses; Beam downloads the official installer and checks it against a pinned SHA-256. Controllers then appear to games as Xbox 360 pads, with rumble, even mid-session. | Not possible: macOS only lets apps create virtual controllers with an entitlement Apple must grant. |
 | Connect (client) | Nothing extra. | Nothing extra. |
 

@@ -15,10 +15,29 @@ use std::sync::Mutex;
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> u8;
+    fn AXIsProcessTrustedWithOptions(options: *const objc2_foundation::NSDictionary) -> u8;
+    static kAXTrustedCheckOptionPrompt: *const objc2_foundation::NSString;
 }
 
+/// Whether macOS lets Beam post keyboard and mouse events (Accessibility).
+/// Without it, input from the other computer is silently ignored.
 pub fn accessibility_trusted() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
+}
+
+/// Shows macOS's "allow Beam to control this computer" prompt if needed. This
+/// also adds Beam to the Accessibility list, so the user only flips a switch.
+pub fn request_accessibility() {
+    use objc2_foundation::{NSDictionary, NSNumber};
+    if accessibility_trusted() {
+        return;
+    }
+    unsafe {
+        let key = &*kAXTrustedCheckOptionPrompt;
+        let yes = NSNumber::numberWithBool(true);
+        let options = NSDictionary::from_slices(&[key], &[&*yes]);
+        AXIsProcessTrustedWithOptions((&*options as *const NSDictionary<_, _>).cast());
+    }
 }
 
 /// Modifier and button state, so synthesized events carry the right flags.

@@ -42,6 +42,8 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    env:
+      HAVE_SIGNING_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -64,12 +66,45 @@ jobs:
           make -j"$(sysctl -n hw.ncpu)" nasm > /dev/null
           ./nasm -v
           echo "$RUNNER_TEMP/nasm-$NASM_VERSION" >> "$GITHUB_PATH"
+      # A fixed signing certificate gives the app a stable identity, so macOS keeps
+      # its Accessibility / Screen Recording permissions across updates. (Ad-hoc
+      # signatures change every build, which silently revokes them.) Self-signed,
+      # so Gatekeeper still asks on first launch; that needs an Apple Developer ID.
+      - name: Import signing certificate
+        if: env.HAVE_SIGNING_CERT == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/beam-signing.keychain-db"
+          kc_pw=$(openssl rand -hex 16)
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kc_pw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kc_pw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pw" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          openssl pkcs12 -in "$RUNNER_TEMP/cert.p12" -nokeys -passin env:MACOS_CERT_PASSWORD -out "$RUNNER_TEMP/cert.pem"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # Trust it for code signing on this runner only.
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/cert.pem"
+          hash=$(openssl x509 -in "$RUNNER_TEMP/cert.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')
+          echo "BEAM_SIGN_IDENTITY=$hash" >> "$GITHUB_ENV"
+          security find-identity -v -p codesigning "$kc"
       - name: Build universal app
         run: ./scripts/build-release.sh
       - name: Check the app
         run: |
           lipo -info dist/Beam.app/Contents/MacOS/beam
           codesign --verify --deep --strict dist/Beam.app
+          # With a certificate, the designated requirement names it (stable across
+          # builds) instead of this build's hash.
+          dr=$(codesign -d -r- dist/Beam.app 2>&1 | grep designated || true)
+          echo "$dr"
+          if [ "$HAVE_SIGNING_CERT" = "true" ] && ! echo "$dr" | grep -q "certificate leaf"; then
+            echo "::error::Beam.app isn't signed with the Beam certificate"; exit 1
+          fi
           # Newer-OS frameworks must be weak-linked so the app opens on older macOS.
           weak=$(otool -l -arch arm64 dist/Beam.app/Contents/MacOS/beam | grep -A2 LC_LOAD_WEAK_DYLIB | grep name || true)
           echo "$weak"

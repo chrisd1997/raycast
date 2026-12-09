@@ -4,6 +4,8 @@ Stream games from one computer to another on your network, with keyboard, mouse,
 
 * **Smoother mouse from a Mac.** Drawing no longer waits for the display to refresh. That wait also held up mouse movement, so the pointer hitched on the other computer. Mouse movement is now sent the instant it happens.
 * The performance stats (Ctrl+Alt+Shift+S, on a Mac Ctrl+Option+Shift+S) now show the peak network delay and the longest gap between frames, which tells Wi-Fi hiccups apart from other stutters.
+* **Controlling a Mac works.** macOS ignores remote mouse and keyboard input until Beam is allowed under *Privacy & Security → Accessibility*. A Mac that shares now asks for this, adds Beam to that list, and shows an **Open Settings** button for each missing permission.
+* **Mac permissions survive updates.** The Mac app is now signed with a fixed Beam certificate, so Accessibility and Screen Recording stay allowed after updating. (Coming from 0.2.0, allow them once more.)
 * 0.2.1 works with 0.2.0, so you can update the two computers in any order.
 
 ## What's new in 0.2

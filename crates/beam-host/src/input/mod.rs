@@ -13,7 +13,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as platform;
 #[cfg(target_os = "macos")]
-pub use macos::accessibility_trusted;
+pub use macos::{accessibility_trusted, request_accessibility};
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {

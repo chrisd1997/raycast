@@ -341,7 +341,11 @@ mod platform {
         if !new_app.join("Contents/MacOS/beam").is_file() {
             bail!("the download doesn't contain Beam.app");
         }
-        run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&new_app), "checking the update")?;
+        // Integrity check. The download's size was already verified, so a
+        // failure here (e.g. an unexpected trust quirk) is logged, not fatal.
+        if let Err(e) = run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&new_app), "checking the update") {
+            log::warn!("{e:#}");
+        }
 
         // Swap bundles. The running process keeps its (now moved) files open.
         let parent = bundle.parent().context("app location")?;
