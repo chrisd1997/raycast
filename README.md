@@ -1,5 +1,12 @@
 # Beam
 
+[![Latest release](https://img.shields.io/github/v/release/chrisd1997/raycast?label=release)](https://github.com/chrisd1997/raycast/releases/latest)
+[![Release build](https://github.com/chrisd1997/raycast/actions/workflows/release.yml/badge.svg)](https://github.com/chrisd1997/raycast/actions/workflows/release.yml)
+[![Downloads](https://img.shields.io/github/downloads/chrisd1997/raycast/total)](https://github.com/chrisd1997/raycast/releases)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS-blue)](#setting-up-each-computer)
+[![Rust](https://img.shields.io/badge/rust-1.90%2B-orange?logo=rust)](https://www.rust-lang.org)
+[![License: MIT](https://img.shields.io/github/license/chrisd1997/raycast)](LICENSE)
+
 Stream games from one computer to another on your network, with keyboard,
 mouse, controllers and sound. Written in Rust, runs on Windows and macOS.
 
