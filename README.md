@@ -39,7 +39,7 @@ Measure encoder speed: `cargo test --release -p beam-host encode_speed -- --igno
 These refuse to build without working NASM, so a release is never silently slow:
 
 ```sh
-powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1   # Windows → dist\beam.exe
+powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1   # Windows → dist\Beam-Windows-x64.zip
 ./scripts/build-release.sh                                            # macOS   → dist/Beam-macOS.zip (universal)
 ```
 
