@@ -403,7 +403,12 @@ fn run_video(
     fps: u32,
     bitrate_kbps: u32,
 ) -> Result<()> {
-    let mut encoder = VideoEncoder::new(bitrate_kbps, fps)?;
+    // Encode on the GPU where the system can (BEAM_SOFTWARE_ENCODE=1 compares
+    // with the CPU); the CPU encoder is only made when it's needed.
+    let mut hardware = std::env::var_os("BEAM_SOFTWARE_ENCODE").is_none();
+    let mut hardware_for: Option<((u32, u32), (u32, u32))> = None;
+    let mut software: Option<VideoEncoder> = None;
+    let mut encoder_name = String::from("the CPU");
     let session_start = Instant::now();
     let mut last_fec_decay = Instant::now();
     let mut seen_fec_percent = fec::PARITY_PERCENT;
@@ -452,7 +457,7 @@ fn run_video(
             let blocked = if blocked > 0 { format!(" ({blocked} refused by the system)") } else { String::new() };
             let per_frame = |d: Duration| d.as_secs_f64() * 1000.0 / frames_sent.max(1) as f64;
             log::info!(
-                "last 5 s: received {} mouse moves, {} keys/clicks, {} controller updates{blocked}; sent {frames_sent} frames (per frame: reading the screen {:.1} ms, encoding {:.1} ms)",
+                "last 5 s: received {} mouse moves, {} keys/clicks, {} controller updates{blocked}; sent {frames_sent} frames (per frame: reading the screen {:.1} ms, encoding {:.1} ms on {encoder_name})",
                 ctl.got_mouse.swap(0, Ordering::Relaxed),
                 ctl.got_keys.swap(0, Ordering::Relaxed),
                 ctl.got_pads.swap(0, Ordering::Relaxed),
@@ -500,22 +505,62 @@ fn run_video(
         };
 
         let started = Instant::now();
-        let (w, h) = fit_size(cap.native_size(), max);
-        if dirty || picture.width != w as usize || picture.height != h as usize {
-            picture.ensure_size(w as usize, h as usize);
-            cap.read(&mut picture)?;
-            reading += started.elapsed();
+        let native = cap.native_size();
+        let (w, h) = fit_size(native, max);
+        if hardware && hardware_for != Some((native, (w, h))) {
+            match cap.start_hardware_encoder((w, h), fps, bitrate_kbps) {
+                Ok(name) => {
+                    log::info!("encoding on the GPU with {name}: {w}x{h} at {fps} fps, {bitrate_kbps} kbps");
+                    encoder_name = name;
+                    hardware_for = Some((native, (w, h)));
+                    dirty = true;
+                }
+                Err(e) => {
+                    log::warn!("can't encode on the GPU ({e:#}); encoding on the CPU");
+                    hardware = false;
+                }
+            }
+        }
+        let fresh = dirty || (!hardware && (picture.width != w as usize || picture.height != h as usize));
+        if fresh {
             dirty = false;
         } else {
             // Refresh pass: same picture again.
-            refresh_left -= 1;
+            refresh_left = refresh_left.saturating_sub(1);
         }
         last_encode = Some(started);
 
-        let encode_started = Instant::now();
-        let Some(frame) = encoder.encode(&picture, force_key)? else { continue };
-        encoding += encode_started.elapsed();
-        if frame.keyframe {
+        let encoded = if hardware {
+            match cap.encode_hardware(fresh, force_key) {
+                Ok(frame) => {
+                    encoding += started.elapsed();
+                    frame.map(|f| (f.data, f.keyframe))
+                }
+                Err(e) => {
+                    log::warn!("GPU encoding failed ({e:#}); encoding on the CPU from now on");
+                    hardware = false;
+                    encoder_name = String::from("the CPU");
+                    (dirty, force_key) = (true, true);
+                    continue;
+                }
+            }
+        } else {
+            if fresh {
+                picture.ensure_size(w as usize, h as usize);
+                cap.read(&mut picture)?;
+                reading += started.elapsed();
+            }
+            let encode_started = Instant::now();
+            let encoder = match software.as_mut() {
+                Some(e) => e,
+                None => software.insert(VideoEncoder::new(bitrate_kbps, fps)?),
+            };
+            let frame = encoder.encode(&picture, force_key)?;
+            encoding += encode_started.elapsed();
+            frame.map(|f| (f.data.to_vec(), f.keyframe))
+        };
+        let Some((data, keyframe)) = encoded else { continue };
+        if keyframe {
             force_key = false;
         }
         let elapsed = started.elapsed();
@@ -530,7 +575,8 @@ fn run_video(
             last_fec_decay = Instant::now();
             ctl.fec_percent.store((fec_percent - 5).max(fec::PARITY_PERCENT), Ordering::Relaxed);
         }
-        let o = Outgoing { dest, frame_id, capture_us, keyframe: frame.keyframe, data: frame.data.to_vec(), fec_percent };
+        let size = data.len();
+        let o = Outgoing { dest, frame_id, capture_us, keyframe, data, fec_percent };
         if outgoing.send(o).is_err() {
             break;
         }
@@ -538,7 +584,7 @@ fn run_video(
         frames_sent += 1;
 
         stats.frames += 1;
-        stats.bytes += frame.data.len();
+        stats.bytes += size;
         stats.encode += elapsed;
         let window = stats.since.elapsed();
         if window >= Duration::from_secs(1) {

@@ -1,5 +1,11 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.4.9
+
+* **Encoding on the graphics card (Windows).** The computer you stream from now encodes video on its graphics card: NVENC on NVIDIA, AMF on AMD, Quick Sync on Intel. The screen image never leaves the graphics card, and the processor stays free for the game. On an RTX 4090, 1440p at 120 fps takes about 4.5 ms per frame, so streams can hold 120 fps during gameplay; before, they dropped to about 80–90.
+* If a computer has no usable hardware encoder, Beam encodes on the processor as before. The log names the encoder in use.
+* Update the computer you stream **from**. (The Mac already decodes in hardware since 0.4.8.)
+
 ## What's new in 0.4.8
 
 * **Hardware video decoding on a Mac.** The Mac now decodes the stream with Apple's media engine instead of the processor. It takes a millisecond or two per frame, so a Mac can show every frame of a 1440p, 120 fps stream; before, it fell 20–25% behind. The stats overlay (Ctrl+Option+Shift+S) shows "hardware" next to the decode time.

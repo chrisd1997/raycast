@@ -1,9 +1,12 @@
-//! Screen capture backends. Each produces BGRA that is converted to I420.
+//! Screen capture backends. Each produces BGRA that is converted to I420, or
+//! (on Windows) encoded on the GPU without leaving it.
 
 use crate::convert::I420;
 use anyhow::Result;
 use std::time::Duration;
 
+#[cfg(windows)]
+mod gpu_encode;
 #[cfg(windows)]
 mod windows;
 #[cfg(target_os = "macos")]
@@ -25,6 +28,25 @@ pub trait Capturer: Send {
 
     /// Converts the most recent image into `out`, scaling to `out`'s size.
     fn read(&mut self, out: &mut I420) -> Result<()>;
+
+    /// Starts (or restarts, for a new size) encoding on the GPU, where the system
+    /// can. Returns the encoder's name; afterwards use [`Capturer::encode_hardware`].
+    fn start_hardware_encoder(&mut self, _size: (u32, u32), _fps: u32, _bitrate_kbps: u32) -> Result<String> {
+        anyhow::bail!("not available on this system")
+    }
+
+    /// Encodes the most recent image on the GPU at the size the encoder was
+    /// started with. `fresh`: the image changed since the last call (otherwise the
+    /// same picture is encoded again, refining its detail).
+    fn encode_hardware(&mut self, _fresh: bool, _force_keyframe: bool) -> Result<Option<Encoded>> {
+        anyhow::bail!("not available on this system")
+    }
+}
+
+/// A frame encoded by a hardware encoder (Annex B H.264).
+pub struct Encoded {
+    pub data: Vec<u8>,
+    pub keyframe: bool,
 }
 
 /// Opens the main display. `stream_size` is the size frames will be encoded at.

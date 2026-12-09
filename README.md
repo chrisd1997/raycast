@@ -105,6 +105,17 @@ that size and frame rate: about 25 Mbps for 1080p60, 40 Mbps for 1440p60, up to
 more frames so detail lost during motion sharpens back up. You can pick a fixed
 resolution or bitrate in Settings, e.g. on a slow Wi-Fi network.
 
+**Encoding.** A Windows host encodes on the GPU that shows the desktop, through
+Media Foundation: NVENC on NVIDIA, AMF on AMD, Quick Sync on Intel. The desktop
+image never leaves the GPU. Direct3D's video processor converts it to NV12
+(BT.709, limited range, scaled to the stream size) and the encoder reads that,
+with constant bitrate, no B-frames and low-latency mode. On an RTX 4090, 1440p
+at 120 fps takes about 4.5 ms per frame (7 ms at the 99th percentile) at 70 Mbps
+on content that can't be compressed. The CPU encoder needs about 10 ms per
+1440p frame. If there's no hardware encoder, or it fails, Beam encodes on the
+CPU with OpenH264. `BEAM_SOFTWARE_ENCODE=1` forces the CPU, for comparison.
+Measure: `cargo test --release -p beam-host gpu_encode_speed -- --ignored --nocapture`.
+
 **Decoding.** A Mac decodes the stream in hardware with VideoToolbox (Apple's
 media engine, a millisecond or two per frame); Windows decodes with OpenH264 on
 the CPU. If hardware decoding fails, Beam switches to software for the rest of
@@ -180,6 +191,6 @@ then `cargo check --target aarch64-apple-darwin -p beam-app --no-default-feature
 
 ## Not done yet
 
-* **Hardware encoding** on the host (NVENC, AMF, Quick Sync, or Media Foundation for all three), and hardware decoding on Windows clients (D3D11VA). Software encoding reads, converts and encodes each frame on the CPU: about 10 ms at 1440p, so 1440p at 120 fps isn't reachable while a game also needs the CPU. The encoder sits behind one type so backends can slot in. Mac clients already decode in hardware.
+* **Hardware encoding on a Mac host** (VideoToolbox) and **hardware decoding on Windows clients** (D3D11VA). Windows hosts already encode on the GPU and Mac clients decode in hardware.
 * **Encryption.** Traffic is not encrypted and the PIN is sent in clear, so use Beam only on networks you trust. Pairing keys + encrypted transport (e.g. QUIC/TLS) are planned.
 * Multi-monitor selection, HDR, absolute mouse mode, "⌘ as Ctrl" for Mac→PC, signed installers/app bundle.
