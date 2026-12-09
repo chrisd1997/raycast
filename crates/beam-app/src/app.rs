@@ -162,8 +162,14 @@ impl Beam {
         }
     }
 
+    /// Shows a banner. Information fades after a few seconds; errors stay until
+    /// dismissed so they can be read (and reported).
     pub fn notify(&mut self, kind: BannerKind, text: impl Into<String>) {
-        self.banner = Some(Banner { text: text.into(), kind, until: Instant::now() + Duration::from_secs(6) });
+        let lasts = match kind {
+            BannerKind::Info => Duration::from_secs(6),
+            BannerKind::Error => Duration::from_secs(24 * 3600),
+        };
+        self.banner = Some(Banner { text: text.into(), kind, until: Instant::now() + lasts });
     }
 
     // ----- Sharing this computer -------------------------------------------------
@@ -312,7 +318,11 @@ impl Beam {
             }
             Err(e) => {
                 self.screen = Screen::Home;
-                self.notify(BannerKind::Error, e.to_string());
+                let mut text = e.to_string();
+                if matches!(e, ConnectError::Network(_)) && target.platform == Some(Platform::MacOs) {
+                    text.push_str(". On the Mac, check Beam's window: sharing must be on, and macOS may need you to allow Beam through its firewall.");
+                }
+                self.notify(BannerKind::Error, text);
             }
         }
     }

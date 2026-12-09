@@ -302,6 +302,23 @@ pub fn icon_tile(ui: &mut Ui, glyph: &str, tint: Color32, size: f32) {
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(size * 0.5), tint);
 }
 
+/// A small round "×" button, drawn as lines so it never depends on a font glyph.
+pub fn close_button(ui: &mut Ui) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+    let hovered = response.hovered();
+    if hovered {
+        ui.painter().circle_filled(rect.center(), 11.0, Color32::from_white_alpha(18));
+    }
+    let color = if hovered { TEXT } else { TEXT_DIM };
+    let r = 4.0;
+    let c = rect.center();
+    let stroke = Stroke::new(1.6, color);
+    ui.painter().line_segment([c + vec2(-r, -r), c + vec2(r, r)], stroke);
+    ui.painter().line_segment([c + vec2(-r, r), c + vec2(r, -r)], stroke);
+    focus_ring(ui, &response, 11);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 pub fn status_dot(ui: &mut Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
     ui.painter().circle_filled(rect.center(), 4.0, color);

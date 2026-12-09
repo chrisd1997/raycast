@@ -241,8 +241,29 @@ pub fn random_pin() -> String {
 #[derive(Debug, Clone)]
 pub struct PlatformHint {
     pub text: String,
-    /// System Settings page that fixes it, if there is one.
-    pub settings_url: Option<&'static str>,
+    pub actions: Vec<HintAction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintAction {
+    /// Open this System Settings page.
+    OpenSettings(&'static str),
+    /// Clear Beam's stale privacy permissions so macOS asks again.
+    ResetPermissions,
+    /// Add Beam to the macOS application firewall's allow list (asks for a password).
+    AllowThroughFirewall,
+}
+
+/// Runs a hint's "Allow Beam" action (macOS application firewall).
+pub fn allow_through_firewall() {
+    #[cfg(target_os = "macos")]
+    capture::allow_through_firewall();
+}
+
+/// Runs a hint's "Reset" action (macOS privacy permissions).
+pub fn reset_permissions() {
+    #[cfg(target_os = "macos")]
+    capture::reset_permissions();
 }
 
 /// Things the user may need to do before this computer can be shared

@@ -10,7 +10,10 @@ mod windows;
 mod macos;
 
 #[cfg(target_os = "macos")]
-pub use macos::{macos_at_least, permission_hints as macos_permission_hints, request_permission};
+pub use macos::{
+    allow_through_firewall, macos_at_least, permission_hints as macos_permission_hints, request_permission,
+    reset_permissions,
+};
 
 pub trait Capturer: Send {
     /// Size of the captured display in pixels.

@@ -1,5 +1,11 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.2.2
+
+* **Connecting to a Mac after an update.** macOS ties firewall and privacy decisions to an app's signature, so after the switch to Beam's own certificate in 0.2.1 a Mac could quietly block Beam even though Settings showed it as allowed. The Mac now detects this and offers fixes on its home screen: **Allow Beam** adds Beam to the firewall's allowed apps (macOS asks for your password), and **Reset** clears stale Accessibility and Screen Recording entries so macOS asks again. Both stay allowed across future updates.
+* A Mac now tries to share its screen even when macOS's permission pre-check is out of date, and only reports a problem if capturing really fails.
+* Error messages stay until you close them, and their close button shows up properly again.
+
 ## What's new in 0.2.1
 
 * **Smoother mouse from a Mac.** Drawing no longer waits for the display to refresh. That wait also held up mouse movement, so the pointer hitched on the other computer. Mouse movement is now sent the instant it happens.

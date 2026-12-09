@@ -207,21 +207,45 @@ fn share_card(ui: &mut Ui, beam: &mut Beam) {
             ui.add_space(6.0);
             note(ui, theme::BAD, err);
         }
-        for hint in beam_host::platform_hints() {
+        let hints = beam_host::platform_hints();
+        for hint in &hints {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 theme::status_dot(ui, theme::WARN);
-                ui.label(theme::dim(&hint.text));
-                if let Some(url) = hint.settings_url {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::button(ui, ButtonKind::Secondary, "Open Settings").clicked() {
-                            open_system_settings(url);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // Right to left: the last action is placed first.
+                    for action in hint.actions.iter().rev() {
+                        match action {
+                            beam_host::HintAction::OpenSettings(url) => {
+                                if theme::button(ui, ButtonKind::Secondary, "Open Settings").clicked() {
+                                    open_system_settings(url);
+                                }
+                            }
+                            beam_host::HintAction::AllowThroughFirewall => {
+                                if theme::button(ui, ButtonKind::Secondary, "Allow Beam")
+                                    .on_hover_text("Adds Beam to the firewall's allowed apps. macOS asks for your password.")
+                                    .clicked()
+                                {
+                                    beam_host::allow_through_firewall();
+                                }
+                            }
+                            beam_host::HintAction::ResetPermissions => {
+                                if theme::button(ui, ButtonKind::Ghost, "Reset")
+                                    .on_hover_text("Clears Beam's old permission entries so macOS asks again")
+                                    .clicked()
+                                {
+                                    beam_host::reset_permissions();
+                                }
+                            }
                         }
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(theme::dim(&hint.text)).wrap());
                     });
-                }
+                });
             });
         }
-        if !beam_host::platform_hints().is_empty() {
+        if !hints.is_empty() {
             // Permissions can be granted while Beam is open; keep checking.
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
@@ -960,7 +984,7 @@ fn banner(ctx: &egui::Context, beam: &mut Beam) {
                 ui.label(RichText::new(glyph).color(color).size(16.0));
                 ui.label(RichText::new(text).color(theme::TEXT));
                 ui.add_space(8.0);
-                if ui.add(egui::Label::new(theme::faint("✕")).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if theme::close_button(ui).on_hover_text("Dismiss").clicked() {
                     dismiss = true;
                 }
             });
