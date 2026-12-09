@@ -75,7 +75,11 @@ needs no token.
 | Connect (client) | Nothing extra. | Nothing extra. |
 
 Controllers on the client are read with gilrs: Xbox, PlayStation, Switch Pro
-and most others, wired or Bluetooth.
+and most others, wired or Bluetooth. macOS has no driver for most wired Xbox
+controllers (Xbox One, Series and 360 style, including third-party ones), so a
+Mac would leave them dark: Beam drives those over USB itself, switching them on
+the way Steam does. Only one app can do that at a time, so quit Steam (or turn
+off its controller support) to use such a controller with Beam.
 
 ## While streaming
 
@@ -99,11 +103,11 @@ more frames so detail lost during motion sharpens back up. You can pick a fixed
 resolution or bitrate in Settings, e.g. on a slow Wi-Fi network.
 
 Measure the encoder: `cargo test --release -p beam-host quality_sweep -- --ignored --nocapture`
+prints speed and picture quality (PSNR) on game-like content.
 
 **App icon.** Drawn in code: `cargo run -p beam-app --example make_icons` regenerates
 `packaging/macos/AppIcon.icns`, `packaging/windows/beam.ico` (embedded in `beam.exe`)
 and the in-app logo.
-prints speed and picture quality (PSNR) on game-like content.
 
 Connecting a computer to itself works as a test. Input is turned off in that
 case (it would loop back), and so is sound (endless echo).
@@ -155,7 +159,7 @@ Other fixes: use Ethernet, or set the router's 5 GHz Wi-Fi to channel 149 (or
 44), where AWDL doesn't need to switch channels.
 
 **Log.** Beam logs to `~/Library/Logs/Beam/beam.log` (Mac) or
-`%LOCALAPPDATA%\Beam\logseam.log` (Windows); *Settings → Show log* opens it.
+`%LOCALAPPDATA%\Beam\logs\beam.log` (Windows); *Settings → Show log* opens it.
 While streaming, both computers add a line every 5 seconds counting the input
 sent and received and the frames sent and shown. Comparing the two logs shows
 where input goes missing.

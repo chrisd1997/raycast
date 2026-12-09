@@ -1,5 +1,10 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.4.5
+
+* **Wired Xbox controllers work on a Mac.** macOS has no driver for most wired Xbox One, Series and Xbox 360-style controllers, including third-party ones, so they stayed dark and Beam never saw them. Beam now switches them on over USB itself, as Steam does, with rumble. Only one app can drive such a controller at a time: if Steam has it, Beam's home screen says so. Quit Steam and Beam picks it up within a few seconds.
+* The computer you stream **to** needs this update; the computer you stream **from** still needs its controller driver (on Windows: *Install controller driver* under *This computer*).
+
 ## What's new in 0.4.4
 
 * **Input no longer stops when Beam is minimized on the computer you're streaming.** While Beam's window was visible, its live stats kept changing the screen, so pictures kept flowing. Minimized, a still screen sent nothing, and input from the other computer seemed to stop until that computer's own mouse moved. Now a still screen is resent about ten times a second. An unchanged picture is only a few bytes.

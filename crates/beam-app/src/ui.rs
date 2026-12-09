@@ -449,8 +449,18 @@ fn controllers_section(ui: &mut Ui, beam: &Beam) {
     section_title(ui, "Controllers");
     ui.add_space(4.0);
     let pads = beam.gamepads.connected();
+    let busy = beam.gamepads.busy();
+    if pads.is_empty() && !busy.is_empty() {
+        // Plugged in, but another app (usually Steam) holds it.
+        note(
+            ui,
+            theme::WARN,
+            &format!("{} is plugged in, but another app such as Steam is using it. Quit that app and Beam picks it up.", busy.join(", ")),
+        );
+        ui.add_space(4.0);
+    }
     ui.horizontal_wrapped(|ui| {
-        if pads.is_empty() {
+        if pads.is_empty() && busy.is_empty() {
             ui.label(theme::dim("No controllers connected. Plug one in or pair it over Bluetooth to use it while streaming."));
         }
         for (i, name) in pads.iter().enumerate() {

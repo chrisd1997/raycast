@@ -1,9 +1,17 @@
-//! Reads local controllers with gilrs (Xbox, PlayStation, Switch Pro and most
-//! others, on both Windows and macOS) and forwards them as XInput state.
+//! Reads local controllers and forwards them as XInput state.
+//!
+//! gilrs covers Xbox, PlayStation, Switch Pro and most others on Windows and
+//! macOS. macOS has no driver for most wired Xbox controllers, so on a Mac
+//! `usb` drives those itself, as Steam does.
+
+#[cfg(target_os = "macos")]
+mod usb;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod xbox;
 
 use beam_proto::udp::ClientPacket;
 use beam_proto::{GamepadState, MAX_GAMEPADS, buttons};
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Replay, Ticks};
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
 use std::net::UdpSocket;
@@ -12,6 +20,8 @@ use std::time::{Duration, Instant};
 
 /// Re-send unchanged state this often so a lost packet never sticks.
 const HEARTBEAT: Duration = Duration::from_millis(100);
+/// How long the hub waits for input before sending heartbeats.
+const TICK: Duration = Duration::from_millis(25);
 
 /// Where controller state goes while a session is active.
 pub struct GamepadSink {
@@ -19,13 +29,36 @@ pub struct GamepadSink {
     pub session_id: u64,
 }
 
-enum Cmd {
+/// Where a controller is read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    Gilrs(GamepadId),
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Usb(u64),
+}
+
+/// Talks back to a controller.
+trait PadControl: Send {
+    /// XInput rumble: heavy (left) and light (right) motor, 0..=255; 0, 0 stops.
+    fn rumble(&self, large: u8, small: u8);
+    /// Shows which player the controller is, where it has lights for that.
+    fn set_player(&self, _slot: u8) {}
+}
+
+enum Event {
+    Connected { source: Source, name: String, control: Box<dyn PadControl> },
+    Disconnected(Source),
+    State(Source, GamepadState),
+    /// Controllers that are plugged in but held by another app.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Busy(Vec<String>),
     Rumble { pad: u8, large: u8, small: u8 },
 }
 
 #[derive(Default)]
 struct Shared {
     names: Vec<String>,
+    busy: Vec<String>,
     sink: Option<GamepadSink>,
 }
 
@@ -33,16 +66,20 @@ struct Shared {
 #[derive(Clone)]
 pub struct GamepadService {
     shared: Arc<Mutex<Shared>>,
-    cmd: Sender<Cmd>,
+    events: Sender<Event>,
 }
 
 impl GamepadService {
     pub fn start() -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let (cmd, rx) = unbounded();
+        let (events, rx) = unbounded();
         let s = shared.clone();
-        let _ = std::thread::Builder::new().name("beam-gamepads".into()).spawn(move || run(s, rx));
-        GamepadService { shared, cmd }
+        let _ = std::thread::Builder::new().name("beam-gamepads".into()).spawn(move || hub(s, rx));
+        let tx = events.clone();
+        let _ = std::thread::Builder::new().name("beam-gilrs".into()).spawn(move || read_gilrs(tx));
+        #[cfg(target_os = "macos")]
+        usb::start(events.clone());
+        GamepadService { shared, events }
     }
 
     /// Names of connected controllers, in slot order.
@@ -50,89 +87,93 @@ impl GamepadService {
         self.shared.lock().unwrap().names.clone()
     }
 
+    /// Controllers that are plugged in but held by another app (such as Steam).
+    pub fn busy(&self) -> Vec<String> {
+        self.shared.lock().unwrap().busy.clone()
+    }
+
     pub fn set_sink(&self, sink: Option<GamepadSink>) {
         self.shared.lock().unwrap().sink = sink;
     }
 
     pub fn rumble(&self, pad: u8, large: u8, small: u8) {
-        let _ = self.cmd.send(Cmd::Rumble { pad, large, small });
+        let _ = self.events.send(Event::Rumble { pad, large, small });
     }
 }
 
 struct Slot {
-    id: GamepadId,
-    last: Option<(GamepadState, Instant)>,
-    effect: Option<Effect>,
+    source: Source,
+    name: String,
+    control: Box<dyn PadControl>,
+    state: GamepadState,
+    sent: Option<(GamepadState, Instant)>,
 }
 
-fn run(shared: Arc<Mutex<Shared>>, cmds: Receiver<Cmd>) {
-    let mut gilrs = match Gilrs::new() {
-        Ok(g) => g,
-        Err(gilrs::Error::NotImplemented(g)) => g,
-        Err(e) => {
-            log::warn!("controller support unavailable: {e}");
-            return;
-        }
-    };
+/// Gives controllers their player slots and sends their state to the host.
+fn hub(shared: Arc<Mutex<Shared>>, events: Receiver<Event>) {
     let mut slots: Vec<Option<Slot>> = (0..MAX_GAMEPADS).map(|_| None).collect();
     let mut released: Vec<u8> = Vec::new();
     // Per-slot sequence numbers outlive the controller in the slot, so the host never
     // mistakes a new controller's packets for stale ones.
     let mut seqs = [0u32; MAX_GAMEPADS as usize];
-
-    let ids: Vec<GamepadId> = gilrs.gamepads().map(|(id, _)| id).collect();
-    for id in ids {
-        assign(&mut slots, id);
-    }
-    publish_names(&gilrs, &slots, &shared);
+    let mut streaming = false;
+    let find = |slots: &[Option<Slot>], source: Source| slots.iter().position(|s| s.as_ref().is_some_and(|s| s.source == source));
 
     loop {
         let mut changed_list = false;
-        if let Some(first) = gilrs.next_event_blocking(Some(Duration::from_millis(8))) {
-            let mut ev = Some(first);
-            while let Some(e) = ev {
-                match e.event {
-                    EventType::Connected => {
-                        log::info!("controller connected: {}", gilrs.gamepad(e.id).name());
-                        assign(&mut slots, e.id);
-                        changed_list = true;
-                    }
-                    EventType::Disconnected => {
-                        log::info!("controller disconnected: {}", gilrs.gamepad(e.id).name());
-                        if let Some(i) = slots.iter().position(|s| s.as_ref().is_some_and(|s| s.id == e.id)) {
-                            slots[i] = None;
-                            released.push(i as u8);
-                        }
-                        changed_list = true;
-                    }
-                    _ => {}
+        match events.recv_timeout(TICK) {
+            Ok(Event::Connected { source, name, control }) => {
+                if find(&slots, source).is_some() {
+                    // Already known.
+                } else if let Some(free) = slots.iter().position(Option::is_none) {
+                    control.set_player(free as u8);
+                    slots[free] = Some(Slot { source, name, control, state: GamepadState::default(), sent: None });
+                    changed_list = true;
+                } else {
+                    log::info!("{name} isn't forwarded: {MAX_GAMEPADS} controllers are already connected");
                 }
-                ev = gilrs.next_event();
             }
+            Ok(Event::Disconnected(source)) => {
+                if let Some(i) = find(&slots, source) {
+                    slots[i] = None;
+                    released.push(i as u8);
+                    changed_list = true;
+                }
+            }
+            Ok(Event::State(source, state)) => {
+                if let Some(slot) = find(&slots, source).and_then(|i| slots[i].as_mut()) {
+                    slot.state = state;
+                }
+            }
+            Ok(Event::Busy(names)) => shared.lock().unwrap().busy = names,
+            Ok(Event::Rumble { pad, large, small }) => {
+                if let Some(Some(slot)) = slots.get(pad as usize) {
+                    slot.control.rumble(large, small);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
         }
+
+        let mut guard = shared.lock().unwrap();
         if changed_list {
-            publish_names(&gilrs, &slots, &shared);
+            guard.names = slots.iter().flatten().map(|s| s.name.clone()).collect();
         }
-
-        while let Ok(cmd) = cmds.try_recv() {
-            match cmd {
-                Cmd::Rumble { pad, large, small } => {
-                    if let Some(Some(slot)) = slots.get_mut(pad as usize) {
-                        slot.effect = make_rumble(&mut gilrs, slot.id, large, small);
-                    }
-                }
-            }
-        }
-
-        let guard = shared.lock().unwrap();
         let Some(sink) = guard.sink.as_ref() else {
+            if streaming {
+                // The session ended: stop any rumble it started.
+                for s in slots.iter().flatten() {
+                    s.control.rumble(0, 0);
+                }
+                streaming = false;
+            }
             released.clear();
             for s in slots.iter_mut().flatten() {
-                s.last = None;
-                s.effect = None;
+                s.sent = None;
             }
             continue;
         };
+        streaming = true;
         for pad in released.drain(..) {
             seqs[pad as usize] = seqs[pad as usize].wrapping_add(1);
             let p = ClientPacket::Gamepad {
@@ -147,34 +188,99 @@ fn run(shared: Arc<Mutex<Shared>>, cmds: Receiver<Cmd>) {
         let now = Instant::now();
         for (i, slot) in slots.iter_mut().enumerate() {
             let Some(slot) = slot else { continue };
-            let state = read_state(&gilrs, slot.id);
-            let due = match slot.last {
-                Some((prev, at)) => prev != state || now - at >= HEARTBEAT,
+            let due = match slot.sent {
+                Some((prev, at)) => prev != slot.state || now - at >= HEARTBEAT,
                 None => true,
             };
             if !due {
                 continue;
             }
             seqs[i] = seqs[i].wrapping_add(1);
-            let p = ClientPacket::Gamepad { session_id: sink.session_id, seq: seqs[i], pad: i as u8, connected: true, state };
+            let p = ClientPacket::Gamepad { session_id: sink.session_id, seq: seqs[i], pad: i as u8, connected: true, state: slot.state };
             let _ = sink.socket.send(&p.encode());
-            slot.last = Some((state, now));
+            slot.sent = Some((slot.state, now));
         }
     }
 }
 
-fn assign(slots: &mut [Option<Slot>], id: GamepadId) {
-    if slots.iter().flatten().any(|s| s.id == id) {
-        return;
-    }
-    if let Some(free) = slots.iter_mut().find(|s| s.is_none()) {
-        *free = Some(Slot { id, last: None, effect: None });
+struct GilrsControl {
+    id: GamepadId,
+    tx: Sender<(GamepadId, u8, u8)>,
+}
+
+impl PadControl for GilrsControl {
+    fn rumble(&self, large: u8, small: u8) {
+        let _ = self.tx.send((self.id, large, small));
     }
 }
 
-fn publish_names(gilrs: &Gilrs, slots: &[Option<Slot>], shared: &Mutex<Shared>) {
-    let names = slots.iter().flatten().map(|s| gilrs.gamepad(s.id).name().to_string()).collect();
-    shared.lock().unwrap().names = names;
+struct GilrsPad {
+    id: GamepadId,
+    last: Option<GamepadState>,
+    effect: Option<Effect>,
+}
+
+fn read_gilrs(events: Sender<Event>) {
+    let mut gilrs = match Gilrs::new() {
+        Ok(g) => g,
+        Err(gilrs::Error::NotImplemented(g)) => g,
+        Err(e) => {
+            log::warn!("controller support unavailable: {e}");
+            return;
+        }
+    };
+    let (rumble_tx, rumble_rx) = unbounded();
+    let mut pads: Vec<GilrsPad> = Vec::new();
+    let connect = |gilrs: &Gilrs, pads: &mut Vec<GilrsPad>, id: GamepadId| {
+        if pads.iter().any(|p| p.id == id) {
+            return true;
+        }
+        let name = gilrs.gamepad(id).name().to_string();
+        log::info!("controller connected: {name}");
+        pads.push(GilrsPad { id, last: None, effect: None });
+        let control = Box::new(GilrsControl { id, tx: rumble_tx.clone() });
+        events.send(Event::Connected { source: Source::Gilrs(id), name, control }).is_ok()
+    };
+    let ids: Vec<GamepadId> = gilrs.gamepads().map(|(id, _)| id).collect();
+    for id in ids {
+        connect(&gilrs, &mut pads, id);
+    }
+
+    loop {
+        if let Some(first) = gilrs.next_event_blocking(Some(Duration::from_millis(8))) {
+            let mut ev = Some(first);
+            while let Some(e) = ev {
+                match e.event {
+                    EventType::Connected => {
+                        if !connect(&gilrs, &mut pads, e.id) {
+                            return;
+                        }
+                    }
+                    EventType::Disconnected => {
+                        log::info!("controller disconnected: {}", gilrs.gamepad(e.id).name());
+                        pads.retain(|p| p.id != e.id);
+                        let _ = events.send(Event::Disconnected(Source::Gilrs(e.id)));
+                    }
+                    _ => {}
+                }
+                ev = gilrs.next_event();
+            }
+        }
+        while let Ok((id, large, small)) = rumble_rx.try_recv() {
+            if let Some(p) = pads.iter_mut().find(|p| p.id == id) {
+                p.effect = make_rumble(&mut gilrs, id, large, small);
+            }
+        }
+        for p in &mut pads {
+            let state = read_state(&gilrs, p.id);
+            if p.last != Some(state) {
+                p.last = Some(state);
+                if events.send(Event::State(Source::Gilrs(p.id), state)).is_err() {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 fn read_state(gilrs: &Gilrs, id: GamepadId) -> GamepadState {
