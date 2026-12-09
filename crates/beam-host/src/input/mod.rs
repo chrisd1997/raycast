@@ -35,7 +35,7 @@ mod platform {
 }
 
 /// Called with `(pad, large_motor, small_motor)` when a game makes a controller vibrate.
-pub type RumbleFn = Box<dyn Fn(u8, u8, u8) + Send + Sync + 'static>;
+pub type RumbleFn = std::sync::Arc<dyn Fn(u8, u8, u8) + Send + Sync + 'static>;
 
 /// Keyboard and mouse injection. Remembers what is held so a disconnect never
 /// leaves a key stuck down on the host.
@@ -100,28 +100,47 @@ impl Drop for KeyboardMouse {
     }
 }
 
-/// Virtual controllers. `None` inside means the platform can't create them.
+/// Virtual controllers for one session.
+///
+/// If they can't be created yet (driver not installed), they're retried every
+/// few seconds while controller input arrives, so installing the driver
+/// mid-session makes controllers work without reconnecting.
 pub struct Gamepads {
-    inner: Option<platform::Gamepads>,
+    inner: std::sync::Mutex<Option<platform::Gamepads>>,
+    rumble: RumbleFn,
+    last_try: std::sync::Mutex<std::time::Instant>,
 }
 
 impl Gamepads {
     pub fn start(rumble: RumbleFn) -> Self {
-        match platform::Gamepads::start(rumble) {
-            Ok(g) => Gamepads { inner: Some(g) },
+        let inner = match platform::Gamepads::start(rumble.clone()) {
+            Ok(g) => Some(g),
             Err(reason) => {
                 log::warn!("virtual controllers unavailable: {reason}");
-                Gamepads { inner: None }
+                None
             }
-        }
+        };
+        Gamepads { inner: std::sync::Mutex::new(inner), rumble, last_try: std::sync::Mutex::new(std::time::Instant::now()) }
     }
 
     pub fn supported(&self) -> bool {
-        self.inner.is_some()
+        self.inner.lock().unwrap().is_some()
     }
 
     pub fn update(&self, pad: u8, connected: bool, state: GamepadState) {
-        if let Some(g) = &self.inner {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.is_none() {
+            let mut last = self.last_try.lock().unwrap();
+            if last.elapsed() < std::time::Duration::from_secs(3) {
+                return;
+            }
+            *last = std::time::Instant::now();
+            if let Ok(g) = platform::Gamepads::start(self.rumble.clone()) {
+                log::info!("virtual controllers are available now");
+                *inner = Some(g);
+            }
+        }
+        if let Some(g) = inner.as_ref() {
             g.update(pad, connected, state);
         }
     }

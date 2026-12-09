@@ -88,17 +88,22 @@ fn top_bar(ui: &mut Ui, beam: &mut Beam) {
     ui.add_space(18.0);
 }
 
-/// The app mark: a light source with a beam.
+/// The app mark, drawn from the same artwork as the app icon
+/// (`cargo run -p beam-app --example make_icons`).
 fn logo(ui: &mut Ui, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same((size * 0.28) as u8), theme::ACCENT);
-    let c = rect.left_center() + vec2(size * 0.32, 0.0);
-    p.circle_filled(c, size * 0.13, Color32::WHITE);
-    let tip = rect.right_center() - vec2(size * 0.14, 0.0);
-    let spread = size * 0.22;
-    let beam_shape = vec![c + vec2(size * 0.08, -size * 0.07), pos2(tip.x, tip.y - spread), pos2(tip.x, tip.y + spread), c + vec2(size * 0.08, size * 0.07)];
-    p.add(egui::Shape::convex_polygon(beam_shape, Color32::from_white_alpha(170), Stroke::NONE));
+    const LOGO: &[u8] = include_bytes!("../assets/logo-128.rgba");
+    let id = Id::new("beam-logo-texture");
+    let ctx = ui.ctx().clone();
+    let texture = match ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        Some(t) => t,
+        None => {
+            let image = egui::ColorImage::from_rgba_unmultiplied([128, 128], LOGO);
+            let t = ctx.load_texture("beam-logo", image, egui::TextureOptions::LINEAR);
+            ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+            t
+        }
+    };
+    ui.add(egui::Image::new(egui::load::SizedTexture::new(texture.id(), vec2(size, size))));
 }
 
 fn section_title(ui: &mut Ui, title: &str) {
@@ -192,15 +197,11 @@ fn share_card(ui: &mut Ui, beam: &mut Beam) {
 
         if let Some(note_text) = &status.gamepad_note {
             ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                theme::status_dot(ui, theme::WARN);
-                if cfg!(windows) {
-                    ui.label(theme::dim(format!("Controllers: {note_text}.")));
-                    ui.hyperlink_to("Get ViGEmBus", "https://github.com/nefarius/ViGEmBus/releases/latest");
-                } else {
-                    ui.label(theme::dim(format!("Controllers: {note_text}.")));
-                }
-            });
+            if cfg!(windows) {
+                controller_driver_row(ui, &beam.driver);
+            } else {
+                note(ui, theme::WARN, &format!("Controllers: {note_text}."));
+            }
         }
         if let Some(err) = &status.last_error {
             ui.add_space(6.0);
@@ -211,6 +212,42 @@ fn share_card(ui: &mut Ui, beam: &mut Beam) {
             note(ui, theme::WARN, &hint);
         }
     });
+}
+
+/// Windows host without the virtual controller driver: offer a one-click install.
+fn controller_driver_row(ui: &mut Ui, driver: &crate::driver::DriverInstaller) {
+    use crate::driver::{DriverInstaller, State};
+    let state = driver.state();
+    ui.horizontal(|ui| {
+        theme::status_dot(ui, theme::WARN);
+        match &state {
+            State::Downloading { done } => {
+                let pct = DriverInstaller::progress(*done) * 100.0;
+                ui.label(theme::dim(format!("Downloading the controller driver… {pct:.0}%")));
+                ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT));
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+            }
+            State::Installing => {
+                ui.label(theme::dim("Installing the controller driver: approve the Windows prompt."));
+                ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT));
+            }
+            _ => {
+                ui.label(theme::dim("Controllers need a driver on this PC so games can see them."));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if matches!(state, State::Failed(_)) { "Try again" } else { "Install controller driver" };
+                    if theme::button(ui, ButtonKind::Secondary, label)
+                        .on_hover_text("Installs ViGEmBus, the signed driver Sunshine also uses. Windows asks for permission.")
+                        .clicked()
+                    {
+                        driver.start();
+                    }
+                });
+            }
+        }
+    });
+    if let State::Failed(e) = &state {
+        ui.label(RichText::new(e).color(theme::BAD).size(13.0));
+    }
 }
 
 fn note(ui: &mut Ui, color: Color32, text: &str) {

@@ -115,6 +115,11 @@ impl Host {
         *self.shared.config.lock().unwrap() = config;
     }
 
+    /// Re-checks whether controllers can be emulated (e.g. after installing the driver).
+    pub fn refresh_controller_support(&self) {
+        self.shared.status.lock().unwrap().gamepad_note = input::gamepad_support().err();
+    }
+
     /// Ends the current session, if any.
     pub fn disconnect_client(&self) {
         if let Some(s) = self.shared.session.lock().unwrap().clone() {
@@ -219,6 +224,11 @@ mod windows_timer {
     pub unsafe fn end() {
         unsafe { timeEndPeriod(1) };
     }
+}
+
+/// Whether this computer can emulate game controllers, or why not.
+pub fn controller_support() -> Result<(), String> {
+    input::gamepad_support()
 }
 
 /// Makes a random 6-digit PIN.

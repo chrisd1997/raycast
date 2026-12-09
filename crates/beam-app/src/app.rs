@@ -92,6 +92,7 @@ pub struct Beam {
     pub monitor_size: Option<(u32, u32)>,
     pub actions: Vec<Action>,
     pub updater: crate::updater::Updater,
+    pub driver: crate::driver::DriverInstaller,
     proxy: EventLoopProxy<UserEvent>,
     generation: u64,
 }
@@ -116,6 +117,12 @@ impl Beam {
             monitor_size: None,
             actions: Vec::new(),
             updater: crate::updater::Updater::new({
+                let p = proxy.clone();
+                move || {
+                    let _ = p.send_event(UserEvent::Wake);
+                }
+            }),
+            driver: crate::driver::DriverInstaller::new({
                 let p = proxy.clone();
                 move || {
                     let _ = p.send_event(UserEvent::Wake);
@@ -319,6 +326,21 @@ impl Beam {
         self.actions.push(Action::Capture(false));
         if self.fullscreen {
             self.actions.push(Action::Fullscreen(false));
+        }
+    }
+
+    /// After the controller driver installs, re-check support and say so.
+    fn poll_driver(&mut self) {
+        if let Some(restart_needed) = self.driver.take_installed() {
+            if let Some(host) = &self.host {
+                host.refresh_controller_support();
+            }
+            let text = if restart_needed {
+                "Controller driver installed. Restart Windows to finish setting it up."
+            } else {
+                "Controller driver installed. Controllers now work in games on this PC."
+            };
+            self.notify(BannerKind::Info, text);
         }
     }
 
@@ -574,6 +596,7 @@ impl App {
 
     fn redraw(&mut self) {
         self.beam.poll_session();
+        self.beam.poll_driver();
         let Some(gfx) = self.gfx.as_mut() else { return };
         let Some(state) = self.egui_state.as_mut() else { return };
         self.beam.monitor_size = gfx.window.current_monitor().map(|m| (m.size().width, m.size().height));
@@ -612,8 +635,11 @@ impl ApplicationHandler<UserEvent> for App {
         if self.gfx.is_some() {
             return;
         }
+        const ICON: &[u8] = include_bytes!("../assets/icon-64.rgba");
         let attrs = Window::default_attributes()
             .with_title("Beam")
+            // Title bar and taskbar (Windows/Linux); macOS uses the bundle's icon.
+            .with_window_icon(winit::window::Icon::from_rgba(ICON.to_vec(), 64, 64).ok())
             .with_inner_size(winit::dpi::LogicalSize::new(1120.0, 760.0))
             .with_min_inner_size(winit::dpi::LogicalSize::new(720.0, 520.0));
         let window = match event_loop.create_window(attrs) {

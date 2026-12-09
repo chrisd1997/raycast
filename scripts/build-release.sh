@@ -26,6 +26,7 @@ if [ "$(uname)" = "Darwin" ]; then
     lipo -create -output "$app/Contents/MacOS/beam" \
         target/aarch64-apple-darwin/release/beam target/x86_64-apple-darwin/release/beam
     sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+    cp packaging/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
     # Ad-hoc signature: required on Apple Silicon, and gives macOS a stable
     # identity for the Screen Recording / Accessibility permissions.
     codesign --force --deep --sign - "$app"

@@ -93,7 +93,6 @@ pub struct Gamepads {
 impl Gamepads {
     pub fn start(rumble: RumbleFn) -> Result<Self, String> {
         let client = Arc::new(Client::connect().map_err(describe)?);
-        let rumble = Arc::new(rumble);
         let (tx, rx) = unbounded::<PadUpdate>();
         std::thread::Builder::new()
             .name("beam-gamepads".into())

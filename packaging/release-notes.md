@@ -6,6 +6,8 @@ Stream games from one computer to another on your network, with keyboard, mouse,
 * **Still pictures sharpen up** after motion stops, so text is crisp again right after scrolling.
 * The stream menu shows the resolution, frame rate and bitrate being sent.
 * **Updates from inside the app.** Beam checks for new versions when it starts; click **Update now** and it downloads, installs and restarts itself. (This version has to be installed by hand one last time.)
+* **New app icon.**
+* **Controllers in one click.** A Windows PC that shares its screen now offers *Install controller driver* right in the app, with no separate download.
 * Keyboard focus is now visible, and clicking the text on a computer's card works.
 * Update **both** computers: 0.2 can't connect to 0.1.
 
@@ -30,6 +32,6 @@ xattr -dr com.apple.quarantine /Applications/Beam.app
 2. On the other computer, open Beam, click the first computer under **Computers on your network**, and enter the PIN.
 3. Click the picture to control it. **Ctrl+Alt+Shift+M** (Mac: Ctrl+Option+Shift+M) opens the menu.
 
-Controllers on a Windows host need the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases/latest). Sharing a Mac needs macOS 12.3+ (sound: 14.2+), plus Screen Recording and Accessibility permission. A Mac can't receive controller input.
+Controllers on a Windows host need a driver: click **Install controller driver** in Beam. Sharing a Mac needs macOS 12.3+ (sound: 14.2+), plus Screen Recording and Accessibility permission. A Mac can't receive controller input.
 
 Traffic isn't encrypted yet, so use Beam on networks you trust.

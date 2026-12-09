@@ -171,7 +171,7 @@ pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr
 
     let (control_tx, control_rx) = unbounded::<HostMsg>();
     let rumble_tx = control_tx.clone();
-    let gamepads = Gamepads::start(Box::new(move |pad, large, small| {
+    let gamepads = Gamepads::start(Arc::new(move |pad, large, small| {
         let _ = rumble_tx.send(HostMsg::Rumble { pad, large, small });
     }));
     let ctl = Arc::new(SessionCtl {

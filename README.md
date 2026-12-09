@@ -51,8 +51,9 @@ it in (`Beam.app` on macOS, `beam.exe` on Windows) and restarts Beam. Settings �
 Updates has **Check now** and an option to turn automatic checks off. From a
 terminal: `beam --update`.
 
-While the repository is private, GitHub only shows its releases to signed-in
-users, so each computer needs a read-only access token: create a
+No setup is needed while the repository is public. If it's ever made private,
+GitHub only shows its releases to signed-in users, so each computer needs a
+read-only access token: create a
 [fine-grained token](https://github.com/settings/personal-access-tokens/new)
 with access to only this repository and **Contents: Read-only**, then paste it
 under Settings → Updates (or set `BEAM_GITHUB_TOKEN`). A public repository
@@ -63,7 +64,7 @@ needs no token.
 | | Windows | macOS |
 |---|---|---|
 | Share (host) | Allow Beam through Windows Firewall when asked (Private networks). | Allow **Screen Recording** and **Accessibility** in System Settings → Privacy & Security. Sound needs macOS 14.2+. |
-| Controllers on the host | Install the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases/latest). Beam then shows each controller as an Xbox 360 pad, with rumble. | Not possible: macOS only lets apps create virtual controllers with an entitlement Apple must grant. |
+| Controllers on the host | Click **Install controller driver** on Beam's home screen (Windows asks for permission once). It installs [ViGEmBus](https://github.com/nefarius/ViGEmBus), the signed driver Sunshine also uses; Beam downloads the official installer and checks it against a pinned SHA-256. Controllers then appear to games as Xbox 360 pads, with rumble, even mid-session. | Not possible: macOS only lets apps create virtual controllers with an entitlement Apple must grant. |
 | Connect (client) | Nothing extra. | Nothing extra. |
 
 Controllers on the client are read with gilrs: Xbox, PlayStation, Switch Pro
@@ -91,6 +92,10 @@ more frames so detail lost during motion sharpens back up. You can pick a fixed
 resolution or bitrate in Settings, e.g. on a slow Wi-Fi network.
 
 Measure the encoder: `cargo test --release -p beam-host quality_sweep -- --ignored --nocapture`
+
+**App icon.** Drawn in code: `cargo run -p beam-app --example make_icons` regenerates
+`packaging/macos/AppIcon.icns`, `packaging/windows/beam.ico` (embedded in `beam.exe`)
+and the in-app logo.
 prints speed and picture quality (PSNR) on game-like content.
 
 Connecting a computer to itself works as a test. Input is turned off in that

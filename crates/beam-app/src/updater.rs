@@ -171,7 +171,7 @@ struct GhAsset {
     size: u64,
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     // The operating system's TLS stack and certificate store.
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
