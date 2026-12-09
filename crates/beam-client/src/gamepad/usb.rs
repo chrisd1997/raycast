@@ -2,7 +2,7 @@
 //! (Steam carries its own for the same reason). Without this such a controller
 //! stays dark: it waits for the computer to switch it on.
 
-use super::xbox::{Kind, Pad};
+use super::xbox::{GIP_GUIDE, GIP_HELLO, GIP_INPUT, GIP_METADATA, GIP_RUMBLE, GIP_STATUS, Kind, Pad, Stage};
 use super::{Event, PadControl, Source};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use nusb::transfer::{Buffer, ControlIn, ControlType, In, Interrupt, Out, Recipient, TransferError};
@@ -232,17 +232,15 @@ fn run(pad: Opened, vendor: u16, product: u16, id: u64, events: &Sender<Event>) 
     for _ in 0..4 {
         reader.submit(Buffer::new(size));
     }
-    let mut proto = Pad::new(kind, vendor, product);
-    for p in proto.init() {
-        send(&mut writer, p);
-    }
+    let mut proto = Pad::new(kind, vendor, product, Instant::now());
     let (tx, cmds) = unbounded();
-    log::info!("controller connected: {name} (USB {vendor:04x}:{product:04x}, switched on by Beam)");
+    log::info!("controller connected: {name} (USB {vendor:04x}:{product:04x}, {kind:?} protocol, driven by Beam)");
     let source = Source::Usb(id);
     if events.send(Event::Connected { source, name: name.clone(), control: Box::new(Control(tx)) }).is_err() {
         return;
     }
-    let reason = read(&mut reader, &mut writer, &mut proto, &cmds, source, events);
+    let mut trace = Trace::new(&name, kind);
+    let reason = read(&mut reader, &mut writer, &mut proto, &cmds, source, events, &mut trace);
     log::info!("controller disconnected: {name} ({reason})");
     let _ = events.send(Event::Disconnected(source));
 }
@@ -255,19 +253,22 @@ fn read(
     cmds: &Receiver<Cmd>,
     source: Source,
     events: &Sender<Event>,
+    trace: &mut Trace,
 ) -> String {
     let size = reader.max_packet_size().max(8);
     let mut errors = 0;
     loop {
-        // Short waits so rumble goes out promptly too.
+        // Short waits so startup steps and rumble go out promptly too.
         if let Some(done) = reader.wait_next_complete(Duration::from_millis(10)) {
             match done.status {
                 Ok(()) => {
                     errors = 0;
                     let len = done.actual_len.min(done.buffer.len());
-                    let update = pad.on_packet(&done.buffer[..len]);
+                    let data = &done.buffer[..len];
+                    trace.received(data);
+                    let update = pad.on_packet(data, Instant::now());
                     for p in update.send {
-                        send(writer, p);
+                        send(writer, p, trace);
                     }
                     if update.changed && events.send(Event::State(source, pad.state())).is_err() {
                         return "Beam is closing".into();
@@ -286,22 +287,134 @@ fn read(
             buf.set_requested_len(size);
             reader.submit(buf);
         }
+        let now = Instant::now();
+        for p in pad.poll(now) {
+            send(writer, p, trace);
+        }
         while let Ok(cmd) = cmds.try_recv() {
             let packet = match cmd {
                 Cmd::Rumble(large, small) => Some(pad.rumble(large, small)),
                 Cmd::Player(slot) => pad.player(slot),
             };
             if let Some(p) = packet {
-                send(writer, p);
+                send(writer, p, trace);
             }
         }
-        while writer.pending() > 0 && writer.wait_next_complete(Duration::ZERO).is_some() {}
+        while writer.pending() > 0 {
+            let Some(done) = writer.wait_next_complete(Duration::ZERO) else { break };
+            if let Err(e) = done.status {
+                trace.send_failed(e);
+            }
+        }
+        trace.tick(now, pad.stage());
     }
 }
 
-fn send(writer: &mut Endpoint<Interrupt, Out>, packet: Vec<u8>) {
+fn send(writer: &mut Endpoint<Interrupt, Out>, packet: Vec<u8>, trace: &mut Trace) {
     // A controller that stopped taking packets mustn't grow the queue forever.
     if writer.pending() < 32 {
+        trace.sent(&packet);
         writer.submit(Buffer::from(packet));
     }
+}
+
+/// Logs how a controller starts up (what it says and what Beam answers), so a
+/// controller that stays dark can be diagnosed from the log. Kept short: the
+/// first messages of each kind, not the stream of input.
+struct Trace {
+    name: String,
+    input_type: u8,
+    since: Instant,
+    received: u32,
+    inputs: u32,
+    logged_in: u32,
+    logged_out: u32,
+    failed_out: u32,
+    said_silent: bool,
+    last_stage: Option<Stage>,
+}
+
+impl Trace {
+    const MAX_LINES: u32 = 40;
+
+    fn new(name: &str, kind: Kind) -> Self {
+        Trace {
+            name: name.to_string(),
+            input_type: if kind == Kind::XboxOne { GIP_INPUT } else { 0x00 },
+            since: Instant::now(),
+            received: 0,
+            inputs: 0,
+            logged_in: 0,
+            logged_out: 0,
+            failed_out: 0,
+            said_silent: false,
+            last_stage: None,
+        }
+    }
+
+    fn received(&mut self, data: &[u8]) {
+        self.received += 1;
+        let first = data.first().copied();
+        if first == Some(self.input_type) {
+            self.inputs += 1;
+            if self.inputs > 1 {
+                return;
+            }
+        }
+        if self.logged_in < Self::MAX_LINES {
+            self.logged_in += 1;
+            let what = match first {
+                Some(t) if t == self.input_type => " (first input)",
+                Some(GIP_HELLO) if self.input_type == GIP_INPUT => " (hello)",
+                Some(GIP_METADATA) if self.input_type == GIP_INPUT => " (description)",
+                Some(GIP_STATUS) if self.input_type == GIP_INPUT => " (status)",
+                Some(GIP_GUIDE) if self.input_type == GIP_INPUT => " (Xbox button)",
+                _ => "",
+            };
+            log::info!("{} +{} ms → Beam: {}{what}", self.name, self.since.elapsed().as_millis(), hex(data));
+        }
+    }
+
+    fn sent(&mut self, packet: &[u8]) {
+        // Rumble repeats while a game plays; its first message is enough.
+        if packet.first() == Some(&GIP_RUMBLE) && self.input_type == GIP_INPUT && self.logged_out > 0 {
+            return;
+        }
+        if self.logged_out < Self::MAX_LINES {
+            self.logged_out += 1;
+            log::info!("{} +{} ms ← Beam: {}", self.name, self.since.elapsed().as_millis(), hex(packet));
+        }
+    }
+
+    fn send_failed(&mut self, e: TransferError) {
+        self.failed_out += 1;
+        if self.failed_out <= 3 {
+            log::warn!("{}: a message to it failed: {e}", self.name);
+        }
+    }
+
+    fn tick(&mut self, now: Instant, stage: Stage) {
+        let simple = |s: Stage| match s {
+            Stage::Hello { .. } => "waiting for its hello",
+            Stage::Metadata { .. } => "asked for its description",
+            Stage::Light { .. } => "switched on",
+            Stage::Ready => "ready",
+        };
+        if self.last_stage.map(simple) != Some(simple(stage)) {
+            self.last_stage = Some(stage);
+            log::info!("{} +{} ms: {}", self.name, self.since.elapsed().as_millis(), simple(stage));
+        }
+        if !self.said_silent && self.received == 0 && now - self.since > Duration::from_secs(3) {
+            self.said_silent = true;
+            log::info!("{} hasn't sent anything yet; if its light is off, hold its Xbox button", self.name);
+        }
+    }
+}
+
+fn hex(data: &[u8]) -> String {
+    let mut s: Vec<String> = data.iter().take(24).map(|b| format!("{b:02x}")).collect();
+    if data.len() > 24 {
+        s.push(format!("… ({} bytes)", data.len()));
+    }
+    s.join(" ")
 }

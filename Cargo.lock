@@ -241,7 +241,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "beam-app"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "anyhow",
  "beam-client",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "beam-client"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "anyhow",
  "beam-proto",
@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "beam-host"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "anyhow",
  "beam-proto",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "beam-proto"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "libc",
  "log",

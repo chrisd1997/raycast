@@ -1,5 +1,11 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.4.6
+
+* **Wired Xbox controllers on a Mac now switch on properly.** Beam now starts them up the way Windows and Steam do, following Microsoft's published protocol: it asks the controller to describe itself and then switches it on. The Xbox button lights up a moment later. If a controller starts switched off, hold its Xbox button to wake it.
+* The log now records how each controller starts up, in case one stays dark.
+* Update the computer you stream **to** (the one the controller is plugged into).
+
 ## What's new in 0.4.5
 
 * **Wired Xbox controllers work on a Mac.** macOS has no driver for most wired Xbox One, Series and Xbox 360-style controllers, including third-party ones, so they stayed dark and Beam never saw them. Beam now switches them on over USB itself, as Steam does, with rumble. Only one app can drive such a controller at a time: if Steam has it, Beam's home screen says so. Quit Steam and Beam picks it up within a few seconds.
