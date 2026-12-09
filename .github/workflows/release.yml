@@ -98,11 +98,11 @@ jobs:
         run: |
           lipo -info dist/Beam.app/Contents/MacOS/beam
           codesign --verify --deep --strict dist/Beam.app
-          # With a certificate, the designated requirement names it (stable across
-          # builds) instead of this build's hash.
+          # With a certificate, the designated requirement names it ("certificate
+          # root/leaf = H...", stable across builds) instead of this build's cdhash.
           dr=$(codesign -d -r- dist/Beam.app 2>&1 | grep designated || true)
           echo "$dr"
-          if [ "$HAVE_SIGNING_CERT" = "true" ] && ! echo "$dr" | grep -q "certificate leaf"; then
+          if [ "$HAVE_SIGNING_CERT" = "true" ] && { echo "$dr" | grep -q cdhash || ! echo "$dr" | grep -q "certificate"; }; then
             echo "::error::Beam.app isn't signed with the Beam certificate"; exit 1
           fi
           # Newer-OS frameworks must be weak-linked so the app opens on older macOS.
