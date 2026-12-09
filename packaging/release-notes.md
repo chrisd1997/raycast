@@ -1,5 +1,10 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.4.1
+
+* **On a Mac, Beam now labels its traffic as real-time.** The stream is marked as *interactive video* and the control connection as *signaling* (Apple's network service types). That gives the stream Wi-Fi's video priority and tells macOS a latency-sensitive stream is running, which may reduce the stutter caused by AirDrop and Handoff (AWDL). To compare without it, start Beam from Terminal with `BEAM_NO_QOS=1 /Applications/Beam.app/Contents/MacOS/beam`.
+* Works with 0.4.0, so only the Mac needs updating.
+
 ## What's new in 0.4
 
 * **Repair data adapts to your Wi-Fi.** Each frame carries 20% repair data; whenever a frame is still lost, the host adds more (up to 60%, and at least 40% for keyframes), then eases back after 10 clean seconds. In a test that dropped 15% of all packets, the stream held 61 fps instead of falling to 8.

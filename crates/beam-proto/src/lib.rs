@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 pub mod fec;
+pub mod qos;
 pub mod udp;
 
 /// Bumped whenever the wire format changes incompatibly.

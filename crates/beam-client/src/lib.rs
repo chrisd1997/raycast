@@ -138,6 +138,7 @@ impl Session {
     ) -> Result<Session, ConnectError> {
         let net = |e: std::io::Error| ConnectError::Network(e.to_string());
         let mut tcp = TcpStream::connect_timeout(&opts.addr, Duration::from_secs(4)).map_err(net)?;
+        beam_proto::qos::mark(&tcp, beam_proto::qos::Traffic::Signaling, "control connection");
         tcp.set_nodelay(true).map_err(net)?;
         tcp.set_read_timeout(Some(Duration::from_secs(10))).map_err(net)?;
         write_msg(
@@ -183,6 +184,7 @@ impl Session {
             log::info!("UDP receive buffer {} KB", s.recv_buffer_size().unwrap_or(0) / 1024);
             s.bind(&SocketAddr::from(([0, 0, 0, 0], 0)).into()).map_err(net)?;
             let udp: UdpSocket = s.into();
+            beam_proto::qos::mark(&udp, beam_proto::qos::Traffic::InteractiveVideo, "stream socket");
             udp.connect(SocketAddr::new(opts.addr.ip(), MEDIA_PORT)).map_err(net)?;
             udp.set_read_timeout(Some(Duration::from_millis(5))).map_err(net)?;
             udp

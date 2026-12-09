@@ -18,6 +18,7 @@ mod input;
 mod session;
 
 use anyhow::{Context, Result};
+use beam_proto::qos;
 use beam_proto::udp::{self, ClientPacket};
 use beam_proto::*;
 use socket2::{Domain, Protocol, Socket, Type};
@@ -82,6 +83,7 @@ impl Host {
             .with_context(|| format!("port {CONTROL_PORT} is already in use (is Beam already sharing?)"))?;
         listener.set_nonblocking(true)?;
         let media = bind_udp(MEDIA_PORT, 4 << 20).context("opening media socket")?;
+        qos::mark(&media, qos::Traffic::InteractiveVideo, "stream socket");
         media.set_read_timeout(Some(Duration::from_millis(250)))?;
         let discovery = bind_udp(DISCOVERY_PORT, 64 << 10).context("opening discovery socket")?;
         discovery.set_read_timeout(Some(Duration::from_millis(250)))?;

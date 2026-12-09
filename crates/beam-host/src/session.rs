@@ -107,6 +107,7 @@ fn reject(stream: &mut TcpStream, reason: RejectReason, message: impl Into<Strin
 
 /// Runs on its own thread for each incoming TCP connection.
 pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr: SocketAddr) {
+    beam_proto::qos::mark(&stream, beam_proto::qos::Traffic::Signaling, "control connection");
     let _ = stream.set_nodelay(true);
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
