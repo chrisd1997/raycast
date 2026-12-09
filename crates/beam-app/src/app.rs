@@ -9,7 +9,7 @@ use beam_client::gamepad::GamepadService;
 use beam_client::{ConnectError, ConnectOptions, MouseButton, RejectReason, ReliableInput, Session};
 use beam_proto::{CONTROL_PORT, Platform};
 use egui_winit::winit;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -44,6 +44,11 @@ pub struct Stream {
     pub menu: bool,
     pub started: Instant,
     pub first_frame: bool,
+    pub host_ip: Option<IpAddr>,
+    /// Watches for AirDrop's steady Wi-Fi stutter (macOS).
+    pub stutter: crate::wifi::StutterWatch,
+    /// Show the "AirDrop is causing stutter" tip until then.
+    pub stutter_tip_until: Option<Instant>,
     mouse: (f64, f64),
     scroll: (f64, f64),
 }
@@ -93,6 +98,8 @@ pub struct Beam {
     pub actions: Vec<Action>,
     pub updater: crate::updater::Updater,
     pub driver: crate::driver::DriverInstaller,
+    /// AirDrop paused for the length of a stream (macOS).
+    pub airdrop: crate::wifi::AirDropPause,
     proxy: EventLoopProxy<UserEvent>,
     generation: u64,
 }
@@ -128,6 +135,7 @@ impl Beam {
                     let _ = p.send_event(UserEvent::Wake);
                 }
             }),
+            airdrop: crate::wifi::AirDropPause::new(),
             proxy,
             generation: 0,
         };
@@ -298,6 +306,7 @@ impl Beam {
                 if !view_only {
                     self.gamepads.set_sink(session.gamepad_sink());
                 }
+                let host_ip = session.host_ip();
                 self.screen = Screen::Streaming(Box::new(Stream {
                     session,
                     target: Target { name, ..target },
@@ -306,6 +315,9 @@ impl Beam {
                     menu: false,
                     started: Instant::now(),
                     first_frame: false,
+                    host_ip,
+                    stutter: Default::default(),
+                    stutter_tip_until: None,
                     mouse: (0.0, 0.0),
                     scroll: (0.0, 0.0),
                 }));
@@ -351,6 +363,26 @@ impl Beam {
                 "Controller driver installed. Controllers now work in games on this PC."
             };
             self.notify(BannerKind::Info, text);
+        }
+    }
+
+    /// Asks macOS for the password and pauses AirDrop until the stream ends.
+    pub fn pause_airdrop(&self) {
+        let p = self.proxy.clone();
+        self.airdrop.pause(move || {
+            let _ = p.send_event(UserEvent::Wake);
+        });
+    }
+
+    /// Streaming to or from this computer.
+    fn streaming_anywhere(&self) -> bool {
+        matches!(self.screen, Screen::Streaming(_)) || self.host.as_ref().is_some_and(|h| h.status().session.is_some())
+    }
+
+    /// Turns AirDrop back on once no stream is running.
+    fn poll_airdrop(&mut self) {
+        if self.airdrop.engaged() && !self.streaming_anywhere() {
+            self.airdrop.resume();
         }
     }
 
@@ -607,6 +639,7 @@ impl App {
     fn redraw(&mut self) {
         self.beam.poll_session();
         self.beam.poll_driver();
+        self.beam.poll_airdrop();
         let Some(gfx) = self.gfx.as_mut() else { return };
         let Some(state) = self.egui_state.as_mut() else { return };
         self.beam.monitor_size = gfx.window.current_monitor().map(|m| (m.size().width, m.size().height));
@@ -760,14 +793,22 @@ impl ApplicationHandler<UserEvent> for App {
             event_loop.exit();
             return;
         }
-        match self.next_repaint {
+        // AirDrop goes back on when streaming stops, even if Beam's window
+        // isn't being drawn (hosting from the background), so check now and then.
+        self.beam.poll_airdrop();
+        let airdrop_check = self.beam.airdrop.engaged().then(|| Instant::now() + Duration::from_secs(2));
+        let repaint = match self.next_repaint {
             Some(t) if t <= Instant::now() => {
                 self.next_repaint = None;
                 self.request_redraw();
-                event_loop.set_control_flow(ControlFlow::Wait);
+                None
             }
-            Some(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
-            None => event_loop.set_control_flow(ControlFlow::Wait),
-        }
+            other => other,
+        };
+        let wake = match (repaint, airdrop_check) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }

@@ -371,10 +371,10 @@ mod platform {
     }
 
     pub fn clean_up() {
-        if let Ok(bundle) = current_bundle() {
-            if let Some(parent) = bundle.parent() {
-                let _ = std::fs::remove_dir_all(parent.join(".Beam.app.old"));
-            }
+        if let Ok(bundle) = current_bundle()
+            && let Some(parent) = bundle.parent()
+        {
+            let _ = std::fs::remove_dir_all(parent.join(".Beam.app.old"));
         }
     }
 }

@@ -140,6 +140,15 @@ capture time, so each long gap between pictures is attributed to the network,
 an unrepairable loss, the host, or this computer, and a graph shows recent
 frame timing coloured by cause.
 
+**Stutter on a Mac on Wi-Fi.** About once a second a Mac's Wi-Fi briefly
+leaves its channel for AirDrop and Handoff (AWDL), and the stream stutters at
+that rhythm. Marking Beam's traffic as real-time doesn't prevent it. When Beam
+sees that rhythm and AWDL is on, it offers **Pause AirDrop while streaming**:
+macOS asks for your password once, Beam runs `ifconfig awdl0 down`, and it
+keeps AWDL down until the stream ends or Beam quits, then turns it back on.
+Other fixes: use Ethernet, or set the router's 5 GHz Wi-Fi to channel 149 (or
+44), where AWDL doesn't need to switch channels.
+
 To type-check the macOS code from Windows: `rustup target add aarch64-apple-darwin`
 then `cargo check --target aarch64-apple-darwin -p beam-app --no-default-features`.
 

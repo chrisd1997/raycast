@@ -1,8 +1,9 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
-## What's new in 0.4.1
+## What's new in 0.4.2
 
-* **On a Mac, Beam now labels its traffic as real-time.** The stream is marked as *interactive video* and the control connection as *signaling* (Apple's network service types). That gives the stream Wi-Fi's video priority and tells macOS a latency-sensitive stream is running, which may reduce the stutter caused by AirDrop and Handoff (AWDL). To compare without it, start Beam from Terminal with `BEAM_NO_QOS=1 /Applications/Beam.app/Contents/MacOS/beam`.
+* **Fix for Wi-Fi stutter on a Mac.** About once a second a Mac's Wi-Fi briefly pauses for AirDrop and Handoff (AWDL), and the stream stutters at that rhythm. Beam now notices that rhythm. When AirDrop is on and the stream goes over Wi-Fi, it suggests the fix, and **Pause AirDrop while streaming** applies it. You'll find the button in the stream menu (Ctrl+Option+Shift+M), or under *This computer* while the Mac is sharing. macOS asks for your password, and AirDrop turns back on when the stream ends or Beam quits.
+* Beam also labels its network traffic on a Mac as real-time (*interactive video*). On its own that didn't stop the stutter.
 * Works with 0.4.0, so only the Mac needs updating.
 
 ## What's new in 0.4

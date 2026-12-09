@@ -14,7 +14,7 @@ use gamepad::GamepadSink;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::fmt;
 use std::io::ErrorKind;
-use std::net::{Shutdown, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -242,6 +242,11 @@ impl Session {
     /// The newest decoded picture since the last call, if any.
     pub fn take_frame(&self) -> Option<DecodedFrame> {
         self.inner.frame.lock().unwrap().take()
+    }
+
+    /// The host's address.
+    pub fn host_ip(&self) -> Option<IpAddr> {
+        self.inner.tcp.peer_addr().ok().map(|a| a.ip())
     }
 
     pub fn stats(&self) -> Stats {

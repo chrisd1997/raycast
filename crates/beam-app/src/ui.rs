@@ -3,6 +3,7 @@
 use crate::app::{Action, BannerKind, Beam, Dialog, Screen, Target};
 use crate::settings::Resolution;
 use crate::theme::{self, ButtonKind};
+use crate::wifi::Pause;
 use beam_proto::Platform;
 use egui::{
     Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, RichText, ScrollArea, Sense, Stroke, StrokeKind,
@@ -166,6 +167,14 @@ fn share_card(ui: &mut Ui, beam: &mut Beam) {
                 parts.push("no audio".into());
             }
             ui.label(theme::faint(parts.join("  ·  ")));
+            if cfg!(target_os = "macos") && (beam.airdrop.state() != Pause::Off || crate::wifi::awdl_risk(s.client_addr.ip())) {
+                ui.add_space(12.0);
+                airdrop_fix(
+                    ui,
+                    beam,
+                    &format!("If {} sees stutter about once a second, AirDrop and Handoff are briefly pausing this Mac's Wi-Fi.", s.client_name),
+                );
+            }
         } else {
             let mut regenerate = false;
             ui.horizontal(|ui| {
@@ -591,6 +600,31 @@ fn streaming(ctx: &egui::Context, beam: &mut Beam) {
     let Screen::Streaming(stream) = &mut beam.screen else { return };
     let stats = stream.session.stats();
 
+    // On a Mac, spot AirDrop's steady Wi-Fi stutter and point at the fix.
+    if cfg!(target_os = "macos") && stream.first_frame {
+        let now = Instant::now();
+        let h = stats.hitches;
+        if stream.stutter.update(now, h.network + h.lost)
+            && beam.airdrop.state() == Pause::Off
+            && stream.host_ip.is_some_and(crate::wifi::awdl_risk)
+        {
+            log::info!("steady Wi-Fi stutter with AirDrop on: suggesting the fix");
+            stream.stutter_tip_until = Some(now + Duration::from_secs(15));
+        }
+    }
+    if stream.stutter_tip_until.is_some_and(|t| Instant::now() < t) && !stream.menu && beam.airdrop.state() == Pause::Off {
+        egui::Area::new(Id::new("stutter-tip")).anchor(Align2::CENTER_TOP, vec2(0.0, 14.0)).interactable(false).show(ctx, |ui| {
+            overlay_frame().corner_radius(CornerRadius::same(20)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    theme::status_dot(ui, theme::WARN);
+                    let text = format!("AirDrop is making this Mac's Wi-Fi stutter  ·  {} + M to fix it", hotkey_label());
+                    ui.label(RichText::new(text).color(theme::TEXT).size(13.5));
+                });
+            });
+        });
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
     if !stream.first_frame {
         egui::Area::new(Id::new("starting")).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             overlay_frame().inner_margin(Margin::symmetric(22, 16)).show(ui, |ui| {
@@ -707,11 +741,11 @@ fn frame_graph(ui: &mut Ui, samples: &[beam_client::FrameSample]) {
 }
 
 fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats, fullscreen: bool) {
-    let (name, quality) = match &beam.screen {
+    let (name, quality, host_ip, stutter_seen) = match &beam.screen {
         Screen::Streaming(s) => {
             let w = &s.session.welcome;
             let q = format!("{}×{} · {} fps · {} Mbps", w.width, w.height, w.fps, w.bitrate_kbps / 1000);
-            (s.target.name.clone(), q)
+            (s.target.name.clone(), q, s.host_ip, s.stutter.seen())
         }
         _ => return,
     };
@@ -736,6 +770,18 @@ fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats,
                 stats_lines(ui, stats);
             });
             ui.add_space(14.0);
+            if cfg!(target_os = "macos") && (beam.airdrop.state() != Pause::Off || host_ip.is_some_and(crate::wifi::awdl_risk)) {
+                let why = if stutter_seen {
+                    "AirDrop and Handoff keep pausing this Mac's Wi-Fi for a moment. That's the stutter you see."
+                } else {
+                    "If the stream stutters about once a second, AirDrop and Handoff are briefly pausing this Mac's Wi-Fi."
+                };
+                Frame::new().fill(theme::BG).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    airdrop_fix(ui, beam, why);
+                });
+                ui.add_space(14.0);
+            }
             let full = ui.available_width();
             ui.spacing_mut().item_spacing.y = 8.0;
             if wide_button(ui, ButtonKind::Primary, "Resume", full).clicked() {
@@ -768,6 +814,49 @@ fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats,
     }
     if disconnect {
         beam.disconnect();
+    }
+}
+
+/// Offers to pause AirDrop when its Wi-Fi link (AWDL) is likely making the
+/// stream stutter, and shows how that's going. macOS only.
+fn airdrop_fix(ui: &mut Ui, beam: &Beam, why: &str) {
+    match beam.airdrop.state() {
+        Pause::Off => {
+            note(ui, theme::WARN, why);
+            ui.add_space(6.0);
+            if theme::button(ui, ButtonKind::Secondary, "Pause AirDrop while streaming")
+                .on_hover_text("macOS asks for your password. AirDrop turns back on when the stream ends.")
+                .clicked()
+            {
+                beam.pause_airdrop();
+            }
+            ui.add_space(4.0);
+            ui.label(theme::faint("Other fixes: use Ethernet, or set your router's 5 GHz Wi-Fi to channel 149 (or 44)."));
+        }
+        Pause::Asking => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT));
+                ui.label(theme::dim("Waiting for your password…"));
+            });
+        }
+        Pause::On => {
+            ui.horizontal(|ui| {
+                theme::status_dot(ui, theme::GOOD);
+                ui.label(theme::dim("AirDrop is paused until the stream ends."));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::button(ui, ButtonKind::Ghost, "Turn back on").clicked() {
+                        beam.airdrop.resume();
+                    }
+                });
+            });
+        }
+        Pause::Failed(err) => {
+            note(ui, theme::BAD, &format!("Couldn't pause AirDrop: {err}"));
+            ui.add_space(6.0);
+            if theme::button(ui, ButtonKind::Secondary, "Try again").clicked() {
+                beam.pause_airdrop();
+            }
+        }
     }
 }
 

@@ -9,6 +9,7 @@ mod settings;
 mod theme;
 mod ui;
 mod updater;
+mod wifi;
 
 use egui_winit::winit::event_loop::EventLoop;
 
