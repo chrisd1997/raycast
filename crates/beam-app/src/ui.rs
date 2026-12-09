@@ -638,7 +638,7 @@ fn streaming(ctx: &egui::Context, beam: &mut Beam) {
 
 fn stats_lines(ui: &mut Ui, s: &beam_client::Stats) {
     let line = format!(
-        "{}×{}  ·  {:.0} fps  ·  {:.1} Mbps\nnetwork {:.1} ms (peak {:.0})  ·  decode {:.1} ms\nlongest frame gap {:.0} ms  ·  lost {}",
+        "{}×{}  ·  {:.0} fps  ·  {:.1} Mbps\nnetwork {:.1} ms (peak {:.0})  ·  decode {:.1} ms\nlongest frame gap {:.0} ms  ·  repaired {}  ·  lost {}",
         s.width,
         s.height,
         s.fps,
@@ -647,6 +647,7 @@ fn stats_lines(ui: &mut Ui, s: &beam_client::Stats) {
         s.rtt_peak_ms,
         s.decode_ms,
         s.max_frame_gap_ms,
+        s.repaired_packets,
         s.lost_frames
     );
     ui.label(RichText::new(line).monospace().size(12.5).color(theme::TEXT));

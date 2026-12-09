@@ -120,8 +120,11 @@ case (it would loop back), and so is sound (endless echo).
 * `crates/beam-client`: session, frame reassembly and loss recovery, decoding, audio playback, controllers, discovery.
 * `crates/beam-app`: the `beam` desktop app (winit + wgpu + egui).
 
-Lost video packets are handled by dropping frames until the next keyframe and
-asking the host for one, so you never see smeared, corrupted frames.
+Each frame is sent with about 20% Reed-Solomon repair data, so packets lost on
+Wi-Fi are rebuilt without a hitch, and frames are paced onto the network rather
+than sent in one burst. If a frame still can't be rebuilt, the client skips to
+the next keyframe instead of showing corrupted video. To see how it copes, set
+`BEAM_SIMULATE_LOSS=<percent>` on the client to drop packets on purpose.
 
 To type-check the macOS code from Windows: `rustup target add aarch64-apple-darwin`
 then `cargo check --target aarch64-apple-darwin -p beam-app --no-default-features`.
@@ -130,5 +133,4 @@ then `cargo check --target aarch64-apple-darwin -p beam-app --no-default-feature
 
 * **Hardware encoding/decoding** (NVENC, AMF, Quick Sync, VideoToolbox, D3D11VA). This is the biggest latency and CPU win; the encoder sits behind one type so backends can slot in.
 * **Encryption.** Traffic is not encrypted and the PIN is sent in clear, so use Beam only on networks you trust. Pairing keys + encrypted transport (e.g. QUIC/TLS) are planned.
-* **Forward error correction** for Wi-Fi, so a lost packet doesn't cost a keyframe.
 * Multi-monitor selection, HDR, absolute mouse mode, "⌘ as Ctrl" for Mac→PC, signed installers/app bundle.

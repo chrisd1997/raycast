@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use video::{Decoder, EncodedFrame, Output, Reassembler};
+use video::{Decoder, EncodedFrame, Output, Reassembler, Shard};
 
 pub use beam_proto::{MouseButton, ReliableInput, RejectReason, Welcome};
 pub use video::DecodedFrame;
@@ -67,7 +67,10 @@ pub struct Stats {
     pub decode_ms: f32,
     /// Longest wait between two pictures in the last second: shows hitches.
     pub max_frame_gap_ms: f32,
+    /// Frames that couldn't be rebuilt, each costing a short freeze.
     pub lost_frames: u64,
+    /// Lost packets rebuilt from repair data (hitches avoided).
+    pub repaired_packets: u64,
 }
 
 struct Inner {
@@ -162,7 +165,13 @@ impl Session {
 
         let udp = {
             let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).map_err(net)?;
-            let _ = s.set_recv_buffer_size(8 << 20);
+            // Room for several frames even if this thread is briefly busy. macOS
+            // caps buffers below 8 MB, so step down until one is accepted.
+            let mut size = 8usize << 20;
+            while size >= 256 << 10 && s.set_recv_buffer_size(size).is_err() {
+                size /= 2;
+            }
+            log::info!("UDP receive buffer {} KB", s.recv_buffer_size().unwrap_or(0) / 1024);
             s.bind(&SocketAddr::from(([0, 0, 0, 0], 0)).into()).map_err(net)?;
             let udp: UdpSocket = s.into();
             udp.connect(SocketAddr::new(opts.addr.ip(), MEDIA_PORT)).map_err(net)?;
@@ -288,6 +297,13 @@ fn media_loop(inner: &Inner, udp: UdpSocket, frames: Sender<EncodedFrame>, audio
     let mut window = Instant::now();
     let mut bytes = 0usize;
     let mut silent_since = Instant::now();
+    // Developer aid: BEAM_SIMULATE_LOSS=<percent> drops that share of incoming
+    // packets, to see how the stream copes with a poor Wi-Fi link.
+    let loss_percent: f64 = std::env::var("BEAM_SIMULATE_LOSS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
+    if loss_percent > 0.0 {
+        log::warn!("simulating {loss_percent}% packet loss");
+    }
 
     while !inner.stopped() {
         // Hello doubles as a keep-alive and opens NATs/firewalls for the host's packets.
@@ -298,13 +314,20 @@ fn media_loop(inner: &Inner, udp: UdpSocket, frames: Sender<EncodedFrame>, audio
         }
 
         match udp.recv(&mut buf) {
+            Ok(_) if loss_percent > 0.0 && {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                (rng % 10_000) as f64 / 100.0 < loss_percent
+            } => {}
             Ok(len) => {
                 bytes += len;
                 silent_since = Instant::now();
                 match udp::parse_host_packet(&buf[..len]) {
-                    Some(HostPacket::Video { flags, frame_id, frag_idx, frag_count, payload }) => {
-                        let key = flags & udp::VIDEO_FLAG_KEYFRAME != 0;
-                        reasm.push(frame_id, frag_idx, frag_count, key, payload, &mut out);
+                    Some(HostPacket::Video { flags, frame_id, frame_len, index, data, parity, payload }) => {
+                        let keyframe = flags & udp::VIDEO_FLAG_KEYFRAME != 0;
+                        let shard = Shard { frame_id, frame_len, index, data, parity, keyframe, payload };
+                        reasm.push(shard, &mut out);
                     }
                     Some(HostPacket::Audio { pcm, .. }) => {
                         if let Some(a) = &audio {
@@ -344,6 +367,7 @@ fn media_loop(inner: &Inner, udp: UdpSocket, frames: Sender<EncodedFrame>, audio
             let mut s = inner.stats.lock().unwrap();
             s.bitrate_kbps = bytes as f32 * 8.0 / 1000.0 / window.elapsed().as_secs_f32();
             s.lost_frames = reasm.lost_frames;
+            s.repaired_packets = reasm.repaired_packets;
             bytes = 0;
             window = Instant::now();
         }

@@ -7,6 +7,7 @@ use crate::encoder::VideoEncoder;
 use crate::input::{Gamepads, KeyboardMouse};
 use crate::Shared;
 use anyhow::Result;
+use beam_proto::fec;
 use beam_proto::udp::{self, ClientPacket};
 use beam_proto::*;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
@@ -376,6 +377,9 @@ fn run_video(
     bitrate_kbps: u32,
 ) -> Result<()> {
     let mut encoder = VideoEncoder::new(bitrate_kbps, fps)?;
+    // Send frames at 6x the stream's bitrate (150 Mbps to 1 Gbps): bursts stay
+    // short enough not to overflow Wi-Fi queues, yet frames go out within a few ms.
+    let pace = (bitrate_kbps as f64 * 1000.0 * 6.0).clamp(150e6, 1e9) / 8.0;
     let socket = shared.media.try_clone()?;
     let interval = Duration::from_secs_f64(1.0 / fps as f64);
     let slack = Duration::from_micros(500);
@@ -443,7 +447,7 @@ fn run_video(
             force_key = false;
         }
         let elapsed = started.elapsed();
-        send_frame(&socket, dest, frame_id, frame.keyframe, frame.data, &mut packet);
+        send_frame(&socket, dest, frame_id, frame.keyframe, frame.data, &mut packet, pace);
         frame_id = frame_id.wrapping_add(1);
 
         stats.frames += 1;
@@ -466,21 +470,63 @@ fn run_video(
     Ok(())
 }
 
-fn send_frame(socket: &UdpSocket, dest: SocketAddr, frame_id: u32, keyframe: bool, data: &[u8], packet: &mut [u8]) {
-    let count = data.len().div_ceil(udp::MAX_VIDEO_PAYLOAD);
-    if count > u16::MAX as usize {
+/// Sends one encoded frame as data shards followed by Reed-Solomon repair
+/// shards, paced so a large frame doesn't hit the network as one burst.
+fn send_frame(
+    socket: &UdpSocket,
+    dest: SocketAddr,
+    frame_id: u32,
+    keyframe: bool,
+    data: &[u8],
+    packet: &mut [u8],
+    pace_bytes_per_sec: f64,
+) {
+    let (shards, shard_len) = fec::layout(data.len());
+    let parity = fec::parity_for(shards);
+    if shards + parity > u16::MAX as usize {
         log::warn!("dropping oversized frame ({} bytes)", data.len());
         return;
     }
+    let repair = fec::parity_shards(data, shards, parity, shard_len);
     let flags = if keyframe { udp::VIDEO_FLAG_KEYFRAME } else { 0 };
-    for (i, chunk) in data.chunks(udp::MAX_VIDEO_PAYLOAD).enumerate() {
-        udp::write_video_header(packet, flags, frame_id, i as u16, count as u16);
-        let end = udp::VIDEO_HEADER_LEN + chunk.len();
-        packet[udp::VIDEO_HEADER_LEN..end].copy_from_slice(chunk);
-        let _ = socket.send_to(&packet[..end], dest);
-        // Give the NIC and the receiver a moment during big keyframe bursts.
-        if i % 64 == 63 {
-            std::thread::yield_now();
+    let start = Instant::now();
+    let mut sent = 0usize;
+    let mut tail = Vec::new();
+    for i in 0..shards + parity {
+        let payload: &[u8] = if i >= shards {
+            &repair[i - shards]
+        } else if (i + 1) * shard_len <= data.len() {
+            &data[i * shard_len..(i + 1) * shard_len]
+        } else {
+            fec::data_shard(data, i, shard_len, &mut tail);
+            &tail
+        };
+        udp::write_video_header(packet, flags, frame_id, data.len() as u32, i as u16, shards as u16, parity as u16);
+        let end = udp::VIDEO_HEADER_LEN + shard_len;
+        packet[udp::VIDEO_HEADER_LEN..end].copy_from_slice(payload);
+        send_datagram(socket, &packet[..end], dest);
+        sent += end;
+        if i % 8 == 7 {
+            let due = Duration::from_secs_f64(sent as f64 / pace_bytes_per_sec);
+            let elapsed = start.elapsed();
+            if due > elapsed + Duration::from_micros(300) {
+                std::thread::sleep(due - elapsed);
+            }
+        }
+    }
+}
+
+/// Sends a datagram, waiting briefly if the OS send buffer is momentarily full
+/// (macOS reports ENOBUFS instead of blocking).
+fn send_datagram(socket: &UdpSocket, buf: &[u8], dest: SocketAddr) {
+    const ENOBUFS: i32 = if cfg!(windows) { 10055 } else if cfg!(target_os = "macos") { 55 } else { 105 };
+    for attempt in 0..3 {
+        match socket.send_to(buf, dest) {
+            Ok(_) => return,
+            Err(e) if e.raw_os_error() == Some(ENOBUFS) || e.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_micros(200 << attempt));
+            }
+            Err(_) => return,
         }
     }
 }

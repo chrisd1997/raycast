@@ -13,10 +13,11 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
+pub mod fec;
 pub mod udp;
 
 /// Bumped whenever the wire format changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// TCP control port on the host. The host's media UDP socket uses the same number.
 pub const CONTROL_PORT: u16 = 47900;

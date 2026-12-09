@@ -1,9 +1,12 @@
-//! Video: reassembles UDP fragments into frames and decodes them.
+//! Video: reassembles UDP shards into frames and decodes them.
 //!
-//! Frames are decoded strictly in order. If one goes missing, every later
-//! P-frame would decode with corruption, so we drop them and ask the host for a
-//! keyframe instead.
+//! Each frame arrives as data shards plus Reed-Solomon repair shards; any
+//! `data` of them rebuild the frame, so occasional packet loss is invisible.
+//! Frames are decoded strictly in order. If one is still unrecoverable, every
+//! later P-frame would decode with corruption, so we drop them and ask the
+//! host for a keyframe instead.
 
+use beam_proto::fec;
 use beam_proto::udp::MAX_VIDEO_PAYLOAD;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -21,12 +24,29 @@ pub struct EncodedFrame {
     pub data: Vec<u8>,
 }
 
+/// One received video packet.
+pub struct Shard<'a> {
+    pub frame_id: u32,
+    pub frame_len: u32,
+    pub index: u16,
+    pub data: u16,
+    pub parity: u16,
+    pub keyframe: bool,
+    pub payload: &'a [u8],
+}
+
 struct Partial {
-    count: u16,
-    received: u16,
+    frame_len: usize,
+    data: u16,
+    parity: u16,
+    shard_len: usize,
+    /// Which of the `data + parity` shards arrived.
     have: Vec<bool>,
-    data: Vec<u8>,
-    last_len: usize,
+    /// Data shards, back to back.
+    buf: Vec<u8>,
+    repair: Vec<Option<Vec<u8>>>,
+    data_received: u16,
+    parity_received: u16,
     keyframe: bool,
     first_seen: Instant,
     completed_at: Option<Instant>,
@@ -34,13 +54,46 @@ struct Partial {
 
 impl Partial {
     fn complete(&self) -> bool {
-        self.received == self.count
+        self.completed_at.is_some()
+    }
+
+    /// Marks the frame complete once all data shards are in, or rebuilds the
+    /// missing ones as soon as enough repair shards have arrived.
+    fn try_finish(&mut self, now: Instant, repaired: &mut u64) {
+        if self.complete() {
+            return;
+        }
+        if self.data_received == self.data {
+            self.completed_at = Some(now);
+            return;
+        }
+        if self.data_received + self.parity_received < self.data {
+            return;
+        }
+        let sl = self.shard_len;
+        let restored = {
+            let have_data = (0..self.data as usize).filter(|&i| self.have[i]).map(|i| (i, &self.buf[i * sl..(i + 1) * sl]));
+            let have_repair = self.repair.iter().enumerate().filter_map(|(j, s)| s.as_deref().map(|s| (j, s)));
+            fec::recover(self.data as usize, self.parity as usize, have_data, have_repair)
+        };
+        match restored {
+            Some(shards) => {
+                for (i, shard) in shards {
+                    if shard.len() == sl && i < self.data as usize {
+                        self.buf[i * sl..(i + 1) * sl].copy_from_slice(&shard);
+                        *repaired += 1;
+                    }
+                }
+                self.completed_at = Some(now);
+                self.repair = Vec::new();
+            }
+            None => log::debug!("couldn't rebuild a frame from its repair shards"),
+        }
     }
 
     fn into_frame(mut self, id: u32) -> EncodedFrame {
-        let len = (self.count as usize - 1) * MAX_VIDEO_PAYLOAD + self.last_len;
-        self.data.truncate(len);
-        EncodedFrame { id, keyframe: self.keyframe, data: self.data }
+        self.buf.truncate(self.frame_len);
+        EncodedFrame { id, keyframe: self.keyframe, data: self.buf }
     }
 }
 
@@ -51,6 +104,8 @@ pub struct Reassembler {
     broken: bool,
     last_request: Option<Instant>,
     pub lost_frames: u64,
+    /// Packets rebuilt from repair shards (each one a hitch avoided).
+    pub repaired_packets: u64,
 }
 
 pub enum Output {
@@ -60,42 +115,64 @@ pub enum Output {
 
 impl Reassembler {
     pub fn new() -> Self {
-        Reassembler { frames: BTreeMap::new(), next: None, broken: true, last_request: None, lost_frames: 0 }
+        Reassembler {
+            frames: BTreeMap::new(),
+            next: None,
+            broken: true,
+            last_request: None,
+            lost_frames: 0,
+            repaired_packets: 0,
+        }
     }
 
-    pub fn push(&mut self, frame_id: u32, frag_idx: u16, frag_count: u16, keyframe: bool, payload: &[u8], out: &mut Vec<Output>) {
-        if frag_count == 0 || frag_idx >= frag_count || payload.len() > MAX_VIDEO_PAYLOAD {
+    pub fn push(&mut self, shard: Shard<'_>, out: &mut Vec<Output>) {
+        let Shard { frame_id, frame_len, index, data, parity, keyframe, payload } = shard;
+        let total = data as usize + parity as usize;
+        let shard_len = payload.len();
+        if data == 0
+            || index as usize >= total
+            || shard_len == 0
+            || shard_len % 2 != 0
+            || shard_len > MAX_VIDEO_PAYLOAD
+            || frame_len as usize > data as usize * shard_len
+        {
             return;
         }
         if let Some(next) = self.next
-            && frame_id < next && !self.broken {
-                return; // stale duplicate
-            }
+            && frame_id < next
+            && !self.broken
+        {
+            return; // stale or duplicate
+        }
         let now = Instant::now();
         let p = self.frames.entry(frame_id).or_insert_with(|| Partial {
-            count: frag_count,
-            received: 0,
-            have: vec![false; frag_count as usize],
-            data: vec![0; frag_count as usize * MAX_VIDEO_PAYLOAD],
-            last_len: 0,
+            frame_len: frame_len as usize,
+            data,
+            parity,
+            shard_len,
+            have: vec![false; total],
+            buf: vec![0; data as usize * shard_len],
+            repair: vec![None; parity as usize],
+            data_received: 0,
+            parity_received: 0,
             keyframe,
             first_seen: now,
             completed_at: None,
         });
-        if p.count != frag_count || p.have[frag_idx as usize] {
+        let consistent = p.data == data && p.parity == parity && p.shard_len == shard_len && p.frame_len == frame_len as usize;
+        if !consistent || p.complete() || p.have[index as usize] {
             return;
         }
-        // Every fragment but the last is exactly MAX_VIDEO_PAYLOAD bytes.
-        let off = frag_idx as usize * MAX_VIDEO_PAYLOAD;
-        p.data[off..off + payload.len()].copy_from_slice(payload);
-        if frag_idx == frag_count - 1 {
-            p.last_len = payload.len();
+        p.have[index as usize] = true;
+        let i = index as usize;
+        if i < data as usize {
+            p.buf[i * shard_len..(i + 1) * shard_len].copy_from_slice(payload);
+            p.data_received += 1;
+        } else {
+            p.repair[i - data as usize] = Some(payload.to_vec());
+            p.parity_received += 1;
         }
-        p.have[frag_idx as usize] = true;
-        p.received += 1;
-        if p.complete() {
-            p.completed_at = Some(now);
-        }
+        p.try_finish(now, &mut self.repaired_packets);
         self.drain(now, out);
     }
 
@@ -228,42 +305,84 @@ impl Decoder {
 mod tests {
     use super::*;
 
-    fn frames(out: &mut Vec<Output>) -> Vec<u32> {
-        out.drain(..).filter_map(|o| if let Output::Frame(f) = o { Some(f.id) } else { None }).collect()
+    /// Sends `frame` as the host would, skipping the shard indices in `drop`.
+    fn send(r: &mut Reassembler, id: u32, key: bool, frame: &[u8], drop: &[usize], out: &mut Vec<Output>) {
+        let (data, shard_len) = fec::layout(frame.len());
+        let parity = fec::parity_for(data);
+        let repair = fec::parity_shards(frame, data, parity, shard_len);
+        let mut tmp = Vec::new();
+        for i in 0..data + parity {
+            if drop.contains(&i) {
+                continue;
+            }
+            let payload: Vec<u8> = if i < data {
+                fec::data_shard(frame, i, shard_len, &mut tmp);
+                tmp.clone()
+            } else {
+                repair[i - data].clone()
+            };
+            let shard = Shard {
+                frame_id: id,
+                frame_len: frame.len() as u32,
+                index: i as u16,
+                data: data as u16,
+                parity: parity as u16,
+                keyframe: key,
+                payload: &payload,
+            };
+            r.push(shard, out);
+        }
+    }
+
+    fn frames(out: &mut Vec<Output>) -> Vec<(u32, Vec<u8>)> {
+        out.drain(..).filter_map(|o| if let Output::Frame(f) = o { Some((f.id, f.data)) } else { None }).collect()
     }
 
     #[test]
-    fn delivers_in_order_and_reassembles() {
+    fn delivers_in_order() {
         let mut r = Reassembler::new();
         let mut out = Vec::new();
-        let big = vec![7u8; MAX_VIDEO_PAYLOAD];
-        r.push(0, 1, 2, true, &[1, 2, 3], &mut out);
-        r.push(0, 0, 2, true, &big, &mut out);
-        let got: Vec<_> = out.drain(..).filter_map(|o| if let Output::Frame(f) = o { Some(f) } else { None }).collect();
+        let big: Vec<u8> = (0..5000u32).map(|i| i as u8).collect();
+        send(&mut r, 0, true, &big, &[], &mut out);
+        assert_eq!(frames(&mut out), vec![(0, big.clone())]);
+        send(&mut r, 1, false, &[9, 8, 7], &[], &mut out);
+        assert_eq!(frames(&mut out), vec![(1, vec![9, 8, 7])]);
+    }
+
+    #[test]
+    fn repairs_lost_packets_without_a_keyframe() {
+        let mut r = Reassembler::new();
+        let mut out = Vec::new();
+        let f: Vec<u8> = (0..83_000u32).map(|i| (i * 7) as u8).collect();
+        send(&mut r, 0, true, &[1; 100], &[], &mut out);
+        frames(&mut out);
+        // Lose 5 data packets of a ~70-packet frame: rebuilt from repair shards.
+        send(&mut r, 1, false, &f, &[0, 10, 20, 30, 69], &mut out);
+        let got = frames(&mut out);
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].data.len(), MAX_VIDEO_PAYLOAD + 3);
-        assert_eq!(&got[0].data[MAX_VIDEO_PAYLOAD..], &[1, 2, 3]);
-        r.push(1, 0, 1, false, &[9], &mut out);
-        assert_eq!(frames(&mut out), vec![1]);
+        assert_eq!(got[0].1, f);
+        assert_eq!(r.repaired_packets, 5);
+        assert!(!out.iter().any(|o| matches!(o, Output::RequestKeyframe)));
     }
 
     #[test]
-    fn loss_waits_for_keyframe() {
+    fn unrecoverable_loss_waits_for_keyframe() {
         let mut r = Reassembler::new();
         let mut out = Vec::new();
-        r.push(0, 0, 1, true, &[1], &mut out);
-        assert_eq!(frames(&mut out), vec![0]);
-        // Frame 1 never arrives; frame 2 completes.
-        r.push(2, 0, 1, false, &[1], &mut out);
+        send(&mut r, 0, true, &[1; 100], &[], &mut out);
+        assert_eq!(frames(&mut out).len(), 1);
+        // Frame 1: one data shard and both repair shards lost, so it can't be rebuilt.
+        send(&mut r, 1, false, &[1; 100], &[0, 1, 2], &mut out);
+        send(&mut r, 2, false, &[2; 100], &[], &mut out);
         assert!(frames(&mut out).is_empty());
         r.drain(Instant::now() + Duration::from_millis(100), &mut out);
         assert!(out.iter().any(|o| matches!(o, Output::RequestKeyframe)));
         out.clear();
-        r.push(3, 0, 1, false, &[1], &mut out);
+        send(&mut r, 3, false, &[3; 100], &[], &mut out);
         assert!(frames(&mut out).is_empty());
-        r.push(4, 0, 1, true, &[1], &mut out);
-        assert_eq!(frames(&mut out), vec![4]);
-        r.push(5, 0, 1, false, &[1], &mut out);
-        assert_eq!(frames(&mut out), vec![5]);
+        send(&mut r, 4, true, &[4; 100], &[], &mut out);
+        assert_eq!(frames(&mut out).iter().map(|f| f.0).collect::<Vec<_>>(), vec![4]);
+        send(&mut r, 5, false, &[5; 100], &[], &mut out);
+        assert_eq!(frames(&mut out).iter().map(|f| f.0).collect::<Vec<_>>(), vec![5]);
     }
 }

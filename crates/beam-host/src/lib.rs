@@ -150,8 +150,21 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
 
 fn bind_udp(port: u16, buffer: usize) -> Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    let _ = socket.set_send_buffer_size(buffer);
-    let _ = socket.set_recv_buffer_size(buffer);
+    // Ask for big buffers, stepping down until the OS accepts (macOS caps them,
+    // and its UDP default send buffer is only 9 KB).
+    let mut size = buffer;
+    while size >= 256 << 10 && socket.set_send_buffer_size(size).is_err() {
+        size /= 2;
+    }
+    let mut size = buffer;
+    while size >= 256 << 10 && socket.set_recv_buffer_size(size).is_err() {
+        size /= 2;
+    }
+    log::info!(
+        "UDP {port}: send buffer {} KB, receive buffer {} KB",
+        socket.send_buffer_size().unwrap_or(0) / 1024,
+        socket.recv_buffer_size().unwrap_or(0) / 1024
+    );
     socket.bind(&SocketAddr::from(([0, 0, 0, 0], port)).into())?;
     Ok(socket.into())
 }
