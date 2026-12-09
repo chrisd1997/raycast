@@ -68,6 +68,16 @@ Click the picture to control the other computer. Shortcuts (on a Mac, use Ctrl+O
 
 Ctrl+, (Cmd+, on Mac) opens Settings: resolution, frame rate, bitrate, sound, lowest-latency mode.
 
+**Picture quality.** By default Beam streams at your screen's resolution (never
+more than the host's own screen, up to 4K) and the host picks the bitrate for
+that size and frame rate: about 25 Mbps for 1080p60, 40 Mbps for 1440p60, up to
+80 Mbps for 4K. When the picture stops moving, the host re-sends it for a few
+more frames so detail lost during motion sharpens back up. You can pick a fixed
+resolution or bitrate in Settings, e.g. on a slow Wi-Fi network.
+
+Measure the encoder: `cargo test --release -p beam-host quality_sweep -- --ignored --nocapture`
+prints speed and picture quality (PSNR) on game-like content.
+
 Connecting a computer to itself works as a test. Input is turned off in that
 case (it would loop back), and so is sound (endless echo).
 

@@ -16,7 +16,7 @@ pub enum Resolution {
 
 impl Resolution {
     pub const ALL: [Resolution; 5] =
-        [Resolution::P720, Resolution::P1080, Resolution::P1440, Resolution::P2160, Resolution::Native];
+        [Resolution::Native, Resolution::P2160, Resolution::P1440, Resolution::P1080, Resolution::P720];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -60,12 +60,22 @@ pub struct Settings {
     pub share_on_start: bool,
     pub resolution: Resolution,
     pub fps: u32,
+    /// Let the host pick the bitrate for the stream's size and frame rate.
+    pub auto_bitrate: bool,
+    /// Used when `auto_bitrate` is off.
     pub bitrate_mbps: u32,
     pub audio: bool,
     pub low_latency: bool,
     pub show_stats: bool,
     pub known_hosts: Vec<KnownHost>,
+    /// Bumped when defaults change in a way existing installs should pick up.
+    /// Missing in older files, so it must read as 0, not the current version.
+    #[serde(default)]
+    pub defaults_version: u32,
 }
+
+/// v2: stream at the display's resolution with automatic bitrate (was 1080p / 20 Mbps).
+const DEFAULTS_VERSION: u32 = 2;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -74,13 +84,15 @@ impl Default for Settings {
             host_id: rand::random(),
             host_pin: beam_host::random_pin(),
             share_on_start: false,
-            resolution: Resolution::P1080,
+            resolution: Resolution::Native,
             fps: 60,
-            bitrate_mbps: 20,
+            auto_bitrate: true,
+            bitrate_mbps: 40,
             audio: true,
             low_latency: false,
             show_stats: false,
             known_hosts: Vec::new(),
+            defaults_version: DEFAULTS_VERSION,
         }
     }
 }
@@ -97,13 +109,22 @@ fn path() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Settings {
-        let loaded = path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok());
-        
-        loaded.unwrap_or_else(|| {
+        let loaded: Option<Settings> =
+            path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok());
+        let Some(mut settings) = loaded else {
             let s = Settings::default();
             s.save();
-            s
-        })
+            return s;
+        };
+        if settings.defaults_version < 2 {
+            // Older versions defaulted to 1080p at 20 Mbps, which looks soft on
+            // high-resolution screens. Move existing installs to the new defaults.
+            settings.resolution = Resolution::Native;
+            settings.auto_bitrate = true;
+            settings.defaults_version = DEFAULTS_VERSION;
+            settings.save();
+        }
+        settings
     }
 
     pub fn save(&self) {
@@ -148,5 +169,20 @@ impl Settings {
             }
         }
         self.save();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_files_read_as_version_zero() {
+        // A file written by 0.1.0: no defaults_version, 1080p.
+        let old = r#"{ "device_name": "PC", "resolution": "P1080", "bitrate_mbps": 20 }"#;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.defaults_version, 0);
+        assert_eq!(s.resolution, Resolution::P1080);
+        assert!(s.auto_bitrate);
     }
 }

@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 pub mod udp;
 
 /// Bumped whenever the wire format changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// TCP control port on the host. The host's media UDP socket uses the same number.
 pub const CONTROL_PORT: u16 = 47900;
@@ -71,6 +71,7 @@ pub struct Hello {
     pub max_width: u32,
     pub max_height: u32,
     pub fps: u32,
+    /// 0 lets the host pick a bitrate for the stream's resolution and frame rate.
     pub bitrate_kbps: u32,
     pub audio: bool,
 }
@@ -96,6 +97,8 @@ pub struct Welcome {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// Bitrate the host is encoding at.
+    pub bitrate_kbps: u32,
     pub audio_sample_rate: u32,
     pub audio_channels: u16,
     /// False when the host cannot create virtual controllers (no driver, or macOS).

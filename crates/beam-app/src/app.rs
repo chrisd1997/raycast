@@ -195,7 +195,7 @@ impl Beam {
             max_width: max_w.min(3840),
             max_height: max_h.min(2160),
             fps: self.settings.fps,
-            bitrate_kbps: self.settings.bitrate_mbps * 1000,
+            bitrate_kbps: if self.settings.auto_bitrate { 0 } else { self.settings.bitrate_mbps * 1000 },
             // Streaming to ourselves would capture our own playback: endless echo.
             audio: self.settings.audio && !self.is_self(&target),
         };
@@ -341,6 +341,9 @@ pub struct App {
     egui_state: Option<egui_winit::State>,
     modifiers: ModifiersState,
     next_repaint: Option<Instant>,
+    /// `--connect` target, started once the window exists so "Display"
+    /// resolution knows the screen size.
+    pending_connect: Option<Target>,
 }
 
 impl App {
@@ -357,11 +360,22 @@ impl App {
         if args.share && beam.host.is_none() {
             beam.start_or_stop_host(true);
         }
-        if let Some(addr) = args.connect {
-            let name = addr.clone();
-            beam.connect(Target { name, addr, host_id: None, platform: None, pin: args.pin.unwrap_or_default() });
+        let pending_connect = args.connect.map(|addr| Target {
+            name: addr.clone(),
+            addr,
+            host_id: None,
+            platform: None,
+            pin: args.pin.unwrap_or_default(),
+        });
+        App {
+            beam,
+            gfx: None,
+            egui,
+            egui_state: None,
+            modifiers: ModifiersState::empty(),
+            next_repaint: None,
+            pending_connect,
         }
-        App { beam, gfx: None, egui, egui_state: None, modifiers: ModifiersState::empty(), next_repaint: None }
     }
 
     fn window(&self) -> Option<&Arc<Window>> {
@@ -586,6 +600,10 @@ impl ApplicationHandler<UserEvent> for App {
                     Some(gfx.max_texture_side()),
                 ));
                 self.gfx = Some(gfx);
+                self.beam.monitor_size = window.current_monitor().map(|m| (m.size().width, m.size().height));
+                if let Some(target) = self.pending_connect.take() {
+                    self.beam.connect(target);
+                }
                 window.request_redraw();
             }
             Err(e) => {

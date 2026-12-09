@@ -155,7 +155,6 @@ pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr
 
     let max = (hello.max_width.max(320), hello.max_height.max(240));
     let fps = hello.fps.clamp(10, 240);
-    let bitrate = hello.bitrate_kbps.clamp(500, 150_000);
 
     let capturer = match capture::open_main_display(fps, |native| fit_size(native, max)) {
         Ok(c) => c,
@@ -165,6 +164,10 @@ pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr
         }
     };
     let (width, height) = fit_size(capturer.native_size(), max);
+    let bitrate = match hello.bitrate_kbps {
+        0 => auto_bitrate_kbps(width, height, fps),
+        kbps => kbps.clamp(500, 150_000),
+    };
 
     let (control_tx, control_rx) = unbounded::<HostMsg>();
     let rumble_tx = control_tx.clone();
@@ -195,6 +198,7 @@ pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr
         width,
         height,
         fps,
+        bitrate_kbps: bitrate,
         audio_sample_rate: audio.as_ref().map_or(0, |a| a.sample_rate),
         audio_channels: 2,
         gamepads_supported: ctl.gamepads.supported(),
@@ -280,6 +284,14 @@ pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr
     }
     shared.status.lock().unwrap().session = None;
     log::info!("session with {} finished", hello.client_name);
+}
+
+/// A bitrate that looks good for this picture size on a home network:
+/// 40 Mbps for 1440p60, scaled with pixel rate (sub-linearly, since bigger
+/// pictures compress better per pixel), kept between 8 and 80 Mbps.
+pub fn auto_bitrate_kbps(width: u32, height: u32, fps: u32) -> u32 {
+    let rate = (width as f64 * height as f64 * fps as f64) / (2560.0 * 1440.0 * 60.0);
+    (40_000.0 * rate.powf(0.8)).clamp(8_000.0, 80_000.0) as u32
 }
 
 fn set_error(shared: &Shared, message: String) {
@@ -369,13 +381,19 @@ fn run_video(
     let mut packet = vec![0u8; udp::VIDEO_HEADER_LEN + udp::MAX_VIDEO_PAYLOAD];
     let mut stats = Stats::new();
     let mut capture_failing_since: Option<Instant> = None;
+    // After the picture stops changing, keep re-encoding it for a few frames:
+    // each pass refines the detail the encoder had to drop while things moved.
+    const REFRESH_FRAMES: u32 = 10;
+    let mut refresh_left: u32 = 0;
 
     while !ctl.stopped() {
         let since = last_encode.map_or(interval, |t| t.elapsed());
-        let wait = if dirty { interval.saturating_sub(since) } else { Duration::from_millis(100) };
+        let busy = dirty || refresh_left > 0;
+        let wait = if busy { interval.saturating_sub(since) } else { Duration::from_millis(100) };
         match cap.acquire(wait) {
             Ok(true) => {
                 dirty = true;
+                refresh_left = REFRESH_FRAMES;
                 capture_failing_since = None;
             }
             Ok(false) => {}
@@ -394,7 +412,7 @@ fn run_video(
             dirty = true;
         }
         let since = last_encode.map_or(interval, |t| t.elapsed());
-        if !dirty || since + slack < interval {
+        if !(dirty || refresh_left > 0) || since + slack < interval {
             continue;
         }
         let Some(dest) = *ctl.client_udp.lock().unwrap() else {
@@ -404,10 +422,15 @@ fn run_video(
 
         let started = Instant::now();
         let (w, h) = fit_size(cap.native_size(), max);
-        picture.ensure_size(w as usize, h as usize);
-        cap.read(&mut picture)?;
+        if dirty || picture.width != w as usize || picture.height != h as usize {
+            picture.ensure_size(w as usize, h as usize);
+            cap.read(&mut picture)?;
+            dirty = false;
+        } else {
+            // Refresh pass: same picture again.
+            refresh_left -= 1;
+        }
         last_encode = Some(started);
-        dirty = false;
 
         let Some(frame) = encoder.encode(&picture, force_key)? else { continue };
         if frame.keyframe {
@@ -453,5 +476,20 @@ fn send_frame(socket: &UdpSocket, dest: SocketAddr, frame_id: u32, keyframe: boo
         if i % 64 == 63 {
             std::thread::yield_now();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::auto_bitrate_kbps;
+
+    #[test]
+    fn auto_bitrate_scales_with_picture() {
+        assert_eq!(auto_bitrate_kbps(2560, 1440, 60), 40_000);
+        let p1080 = auto_bitrate_kbps(1920, 1080, 60);
+        assert!((24_000..27_000).contains(&p1080), "{p1080}");
+        assert!(auto_bitrate_kbps(3840, 2160, 60) <= 80_000);
+        assert!(auto_bitrate_kbps(1280, 720, 30) >= 8_000);
+        assert!(auto_bitrate_kbps(1920, 1080, 30) < p1080);
     }
 }

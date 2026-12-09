@@ -491,8 +491,12 @@ fn stats_lines(ui: &mut Ui, s: &beam_client::Stats) {
 }
 
 fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats, fullscreen: bool) {
-    let name = match &beam.screen {
-        Screen::Streaming(s) => s.target.name.clone(),
+    let (name, quality) = match &beam.screen {
+        Screen::Streaming(s) => {
+            let w = &s.session.welcome;
+            let q = format!("{}×{} · {} fps · {} Mbps", w.width, w.height, w.fps, w.bitrate_kbps / 1000);
+            (s.target.name.clone(), q)
+        }
         _ => return,
     };
     let mut close = false;
@@ -505,7 +509,10 @@ fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats,
             ui.set_width(360.0);
             ui.horizontal(|ui| {
                 logo(ui, 26.0);
-                ui.label(RichText::new(&name).text_style(theme::subheading()).size(18.0));
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(&name).text_style(theme::subheading()).size(18.0));
+                    ui.label(theme::faint(format!("Streaming {quality}")));
+                });
             });
             ui.add_space(10.0);
             Frame::new().fill(theme::BG).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
@@ -727,12 +734,17 @@ fn settings_body(ui: &mut Ui, beam: &mut Beam, keep: &mut bool) {
     setting_row(ui, "Frame rate", "", |ui| {
         theme::segmented(ui, &mut s.fps, &[(30, "30"), (60, "60"), (120, "120")]);
     });
-    setting_row(ui, "Bitrate", "Higher looks better, needs a faster network", |ui| {
-        ui.allocate_ui_with_layout(vec2(250.0, 30.0), Layout::left_to_right(Align::Center), |ui| {
-            ui.spacing_mut().slider_width = 160.0;
-            ui.add(egui::Slider::new(&mut s.bitrate_mbps, 3..=100).suffix(" Mbps"));
-        });
+    setting_row(ui, "Bitrate", "Auto picks one for the resolution and frame rate", |ui| {
+        theme::segmented(ui, &mut s.auto_bitrate, &[(true, "Auto"), (false, "Custom")]);
     });
+    if !s.auto_bitrate {
+        setting_row(ui, "", "Higher looks better and needs a faster network", |ui| {
+            ui.allocate_ui_with_layout(vec2(250.0, 30.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().slider_width = 160.0;
+                ui.add(egui::Slider::new(&mut s.bitrate_mbps, 3..=100).suffix(" Mbps"));
+            });
+        });
+    }
 
     ui.separator();
     ui.add_space(8.0);

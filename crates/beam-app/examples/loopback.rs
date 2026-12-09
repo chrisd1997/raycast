@@ -24,7 +24,7 @@ fn main() -> anyhow::Result<()> {
         max_width: 1920,
         max_height: 1080,
         fps: 60,
-        bitrate_kbps: 20_000,
+        bitrate_kbps: 0, // let the host choose
         audio: true,
     };
     match beam_client::Session::connect(opts.clone(), || {}, |_, _, _| {}) {

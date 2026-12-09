@@ -1,5 +1,12 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.2
+
+* **Sharper picture.** Streams at your screen's resolution by default (was 1080p), with a bitrate the host picks for that resolution and frame rate (was a fixed 20 Mbps). Existing installs switch to the new defaults automatically.
+* **Still pictures sharpen up** after motion stops, so text is crisp again right after scrolling.
+* The stream menu shows the resolution, frame rate and bitrate being sent.
+* Update **both** computers: 0.2 can't connect to 0.1.
+
 ## Download
 
 | | File |
