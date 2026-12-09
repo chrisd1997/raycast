@@ -1,5 +1,11 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.4.7
+
+* **Fix for PDP and Turtle Beach controllers on a Mac** (such as the Rematch), and other licensed Xbox controllers. After switching a controller on, Windows tells it that its security check passed, and these controllers wait for that before they light up and send input. Beam now does the same for every wired Xbox controller.
+* The log also records when a controller's buttons start reaching Beam.
+* Update the computer you stream **to** (the one the controller is plugged into).
+
 ## What's new in 0.4.6
 
 * **Wired Xbox controllers on a Mac now switch on properly.** Beam now starts them up the way Windows and Steam do, following Microsoft's published protocol: it asks the controller to describe itself and then switches it on. The Xbox button lights up a moment later. If a controller starts switched off, hold its Xbox button to wake it.

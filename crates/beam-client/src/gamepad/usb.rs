@@ -327,6 +327,9 @@ struct Trace {
     since: Instant,
     received: u32,
     inputs: u32,
+    /// The last input report, to log only changes.
+    last_input: Vec<u8>,
+    inputs_logged: u32,
     logged_in: u32,
     logged_out: u32,
     failed_out: u32,
@@ -344,6 +347,8 @@ impl Trace {
             since: Instant::now(),
             received: 0,
             inputs: 0,
+            last_input: Vec::new(),
+            inputs_logged: 0,
             logged_in: 0,
             logged_out: 0,
             failed_out: 0,
@@ -356,15 +361,26 @@ impl Trace {
         self.received += 1;
         let first = data.first().copied();
         if first == Some(self.input_type) {
+            // Log the first changes (buttons pressed), so the log shows whether input
+            // arrives. GIP numbers each report, so its number doesn't count as a change.
             self.inputs += 1;
-            if self.inputs > 1 {
+            let mut report = data.to_vec();
+            if self.input_type == GIP_INPUT && report.len() > 2 {
+                report[2] = 0;
+            }
+            if report == self.last_input || self.inputs_logged >= 15 {
+                self.last_input = report;
                 return;
             }
+            self.last_input = report;
+            self.inputs_logged += 1;
+            let what = if self.inputs == 1 { "first input" } else { "input changed" };
+            log::info!("{} +{} ms → Beam: {} ({what})", self.name, self.since.elapsed().as_millis(), hex(data));
+            return;
         }
         if self.logged_in < Self::MAX_LINES {
             self.logged_in += 1;
             let what = match first {
-                Some(t) if t == self.input_type => " (first input)",
                 Some(GIP_HELLO) if self.input_type == GIP_INPUT => " (hello)",
                 Some(GIP_METADATA) if self.input_type == GIP_INPUT => " (description)",
                 Some(GIP_STATUS) if self.input_type == GIP_INPUT => " (status)",
@@ -397,7 +413,8 @@ impl Trace {
         let simple = |s: Stage| match s {
             Stage::Hello { .. } => "waiting for its hello",
             Stage::Metadata { .. } => "asked for its description",
-            Stage::Light { .. } => "switched on",
+            Stage::Light { .. } => "switched on, told security passed",
+            Stage::Relight { .. } => "lit the Xbox button",
             Stage::Ready => "ready",
         };
         if self.last_stage.map(simple) != Some(simple(stage)) {

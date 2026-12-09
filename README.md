@@ -79,7 +79,7 @@ and most others, wired or Bluetooth. macOS has no driver for most wired Xbox
 controllers (Xbox One, Series and 360 style, including third-party ones), so a
 Mac would leave them dark: Beam drives those over USB itself, with the same
 startup handshake as Windows and Steam (Microsoft's MS-GIPUSB spec: Hello,
-metadata, START, then the Xbox button light). Some controllers start switched
+metadata, START, "security passed", then the Xbox button light). Some controllers start switched
 off; hold the Xbox button to wake them. Only one app can drive a controller at
 a time, so quit Steam (or turn off its controller support) to use such a
 controller with Beam. The log records each controller's startup messages.

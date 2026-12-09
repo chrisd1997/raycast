@@ -3,11 +3,11 @@
 //!
 //! GIP startup follows Microsoft's spec (MS-GIPUSB) and what Windows and Steam
 //! do. A controller announces itself with a Hello every 500 ms; the host asks
-//! for its description (metadata), acknowledges the pieces, then sends START
-//! and, shortly after, lights the Xbox button. Until then the controller stays
-//! dark and sends no input. Some controllers start "off" and send their Hello
-//! only once their Xbox button is held. Per-vendor extras come from Linux's
-//! xpad driver.
+//! for its description (metadata), acknowledges the pieces, sends START, tells
+//! it the security check passed (Windows "succeeds the security exchange by
+//! default"), and lights the Xbox button. Until then some controllers (PDP and
+//! Turtle Beach ones, for example) stay dark and send no input. Per-vendor
+//! extras come from Linux's xpad driver.
 
 use beam_proto::{GamepadState, buttons};
 use std::time::{Duration, Instant};
@@ -43,6 +43,7 @@ pub const GIP_HELLO: u8 = 0x02;
 pub const GIP_STATUS: u8 = 0x03;
 pub const GIP_METADATA: u8 = 0x04;
 const GIP_SET_STATE: u8 = 0x05;
+const GIP_SECURITY: u8 = 0x06;
 pub const GIP_GUIDE: u8 = 0x07;
 pub const GIP_RUMBLE: u8 = 0x09;
 const GIP_LED: u8 = 0x0a;
@@ -59,6 +60,8 @@ const HELLO_WAIT: Duration = Duration::from_millis(600);
 const METADATA_WAIT: Duration = Duration::from_millis(400);
 /// Steam waits this long after START before lighting the Xbox button.
 const LIGHT_DELAY: Duration = Duration::from_millis(150);
+/// The light again, for controllers still busy starting up the first time.
+const RELIGHT_DELAY: Duration = Duration::from_secs(1);
 /// Guide button light: on, at the intensity Windows uses (the spec allows 0..=47).
 const LIGHT_INTENSITY: u8 = 0x14;
 
@@ -71,6 +74,8 @@ pub enum Stage {
     Metadata { until: Instant },
     /// Switched on; the light follows.
     Light { at: Instant },
+    /// Lit; lit once more a moment later.
+    Relight { at: Instant },
     Ready,
 }
 
@@ -95,7 +100,10 @@ pub struct Pad {
     kind: Kind,
     vendor: u16,
     product: u16,
-    seq: u8,
+    /// Sequence numbers: one shared by most system messages, one per type for
+    /// the rest (security, extended commands, and non-system ones like rumble).
+    shared_seq: u8,
+    own_seq: [u8; 32],
     stage: Stage,
     metadata: Option<Transfer>,
     state: GamepadState,
@@ -107,7 +115,7 @@ impl Pad {
             Kind::Xbox360 => Stage::Ready, // Sends input from the start; the light shows the player number.
             Kind::XboxOne => Stage::Hello { until: now + HELLO_WAIT },
         };
-        Pad { kind, vendor, product, seq: 0, stage, metadata: None, state: GamepadState::default() }
+        Pad { kind, vendor, product, shared_seq: 0, own_seq: [0; 32], stage, metadata: None, state: GamepadState::default() }
     }
 
     pub fn state(&self) -> GamepadState {
@@ -118,14 +126,13 @@ impl Pad {
         self.stage
     }
 
-    /// GIP numbers the messages the computer sends; 0 is reserved.
-    fn next_seq(&mut self) -> u8 {
-        self.seq = self.seq.wrapping_add(1).max(1);
-        self.seq
-    }
-
+    /// GIP numbers the messages the computer sends, 1..=255 then 1 again.
     fn gip(&mut self, mut packet: Vec<u8>) -> Vec<u8> {
-        packet[2] = self.next_seq();
+        let (kind, flags) = (packet[0], packet[1]);
+        let shared = flags & SYSTEM != 0 && !matches!(kind, GIP_SECURITY | 0x1e);
+        let seq = if shared { &mut self.shared_seq } else { &mut self.own_seq[(kind & 0x1f) as usize] };
+        *seq = seq.wrapping_add(1).max(1);
+        packet[2] = *seq;
         packet
     }
 
@@ -136,12 +143,20 @@ impl Pad {
             Stage::Hello { until } if now >= until => self.ask_metadata(now, &mut out),
             Stage::Metadata { until } if now >= until => self.switch_on(now, &mut out),
             Stage::Light { at } if now >= at => {
-                out.push(self.gip(vec![GIP_LED, SYSTEM, 0, 0x03, 0x00, 0x01, LIGHT_INTENSITY]));
+                out.push(self.light());
+                self.stage = Stage::Relight { at: now + RELIGHT_DELAY };
+            }
+            Stage::Relight { at } if now >= at => {
+                out.push(self.light());
                 self.stage = Stage::Ready;
             }
             _ => {}
         }
         out
+    }
+
+    fn light(&mut self) -> Vec<u8> {
+        self.gip(vec![GIP_LED, SYSTEM, 0, 0x03, 0x00, 0x01, LIGHT_INTENSITY])
     }
 
     fn ask_metadata(&mut self, now: Instant, out: &mut Vec<Vec<u8>>) {
@@ -150,7 +165,7 @@ impl Pad {
         self.stage = Stage::Metadata { until: now + METADATA_WAIT };
     }
 
-    /// START, plus what some makes need before they send input.
+    /// START, "security passed", and what some makes need before they send input.
     fn switch_on(&mut self, now: Instant, out: &mut Vec<Vec<u8>>) {
         let (v, p) = (self.vendor, self.product);
         let mut packets = Vec::new();
@@ -159,13 +174,12 @@ impl Pad {
             packets.push(vec![GIP_ACK, SYSTEM, 0, 0x09, 0x00, GIP_METADATA, SYSTEM, 0x3a, 0, 0, 0, 0x80, 0]);
         }
         packets.push(vec![GIP_SET_STATE, SYSTEM, 0, 0x01, 0x00]);
+        // Security control: passed. Windows sends this to every controller; PDP and
+        // Turtle Beach ones (among others) stay dark and send no input without it.
+        packets.push(vec![GIP_SECURITY, SYSTEM, 0, 0x02, 0x01, 0x00]);
         // Xbox One S and Elite 2 pads last used over Bluetooth.
         if v == 0x045e && matches!(p, 0x02ea | 0x0b00) {
             packets.push(vec![GIP_SET_STATE, SYSTEM, 0, 0x0f, 0x06]);
-        }
-        // PDP pads wait to be told they passed authentication.
-        if v == 0x0e6f {
-            packets.push(vec![0x06, SYSTEM, 0, 0x02, 0x01, 0x00]);
         }
         // Some PowerA pads only start after a (cancelled) rumble.
         if v == 0x24c6 && matches!(p, 0x541a | 0x542a | 0x543a) {
@@ -376,6 +390,7 @@ mod tests {
         pad.poll(t + HELLO_WAIT);
         pad.poll(t + HELLO_WAIT + METADATA_WAIT);
         pad.poll(t + HELLO_WAIT + METADATA_WAIT + LIGHT_DELAY);
+        pad.poll(t + HELLO_WAIT + METADATA_WAIT + LIGHT_DELAY + RELIGHT_DELAY);
         assert_eq!(pad.stage(), Stage::Ready);
         pad
     }
@@ -401,11 +416,14 @@ mod tests {
         last.extend([0u8; 64]);
         let up = pad.on_packet(&last, t);
         assert_eq!(up.send, vec![vec![0x01, 0x20, 0x05, 0x09, 0x00, 0x04, 0x20, 186, 0, 0, 0, 0, 0]]);
-        // "Metadata complete": switch it on; the light follows after a moment.
+        // "Metadata complete": START, then "security passed" (numbered on its own),
+        // and the light after a moment, once more a second later.
         let up = pad.on_packet(&[GIP_METADATA, 0xa0, 0x05, 0x00, 0x80 | (186 & 0x7f), 186 >> 7], t);
-        assert_eq!(up.send, vec![vec![0x05, 0x20, 2, 0x01, 0x00]]);
+        assert_eq!(up.send, vec![vec![0x05, 0x20, 2, 0x01, 0x00], vec![0x06, 0x20, 1, 0x02, 0x01, 0x00]]);
         assert!(pad.poll(t + LIGHT_DELAY / 2).is_empty());
         assert_eq!(pad.poll(t + LIGHT_DELAY), vec![vec![0x0a, 0x20, 3, 0x03, 0x00, 0x01, 0x14]]);
+        assert!(pad.poll(t + LIGHT_DELAY + RELIGHT_DELAY / 2).is_empty());
+        assert_eq!(pad.poll(t + LIGHT_DELAY + RELIGHT_DELAY), vec![vec![0x0a, 0x20, 4, 0x03, 0x00, 0x01, 0x14]]);
         assert_eq!(pad.stage(), Stage::Ready);
     }
 
@@ -414,7 +432,7 @@ mod tests {
         let t = Instant::now();
         let mut pad = Pad::new(Kind::XboxOne, 0x045e, 0x02dd, t);
         assert_eq!(pad.poll(t + HELLO_WAIT), vec![vec![0x04, 0x20, 1, 0x00]]);
-        assert_eq!(pad.poll(t + HELLO_WAIT + METADATA_WAIT), vec![vec![0x05, 0x20, 2, 0x01, 0x00]]);
+        assert_eq!(pad.poll(t + HELLO_WAIT + METADATA_WAIT), vec![vec![0x05, 0x20, 2, 0x01, 0x00], vec![0x06, 0x20, 1, 0x02, 0x01, 0x00]]);
         assert_eq!(pad.poll(t + HELLO_WAIT + METADATA_WAIT + LIGHT_DELAY)[0][0], GIP_LED);
         // A later Hello (it was reset or woken) starts over.
         let up = pad.on_packet(&[GIP_HELLO, 0x20, 0x09, 0x1c, 0, 0, 0, 0], t);
@@ -429,10 +447,14 @@ mod tests {
             pad.poll(t + HELLO_WAIT);
             pad.poll(t + HELLO_WAIT + METADATA_WAIT)
         };
-        assert_eq!(start(0x045e, 0x02dd).len(), 1);
-        assert_eq!(start(0x045e, 0x02ea).len(), 2);
+        assert_eq!(start(0x045e, 0x02dd).len(), 2);
+        assert_eq!(start(0x10f5, 0x7128).len(), 2);
+        assert_eq!(start(0x045e, 0x02ea).len(), 3);
         assert_eq!(start(0x0e6f, 0x02ab).len(), 2);
-        assert_eq!(start(0x24c6, 0x543a).len(), 3);
+        // PowerA's rumble pair is numbered in rumble's own sequence.
+        let powera = start(0x24c6, 0x543a);
+        assert_eq!(powera.len(), 4);
+        assert_eq!((powera[2][0], powera[2][2], powera[3][2]), (GIP_RUMBLE, 1, 2));
         assert_eq!(start(0x0f0d, 0x0067)[0][0], GIP_ACK);
         let mut pad360 = Pad::new(Kind::Xbox360, 0x045e, 0x028e, t);
         assert_eq!(pad360.stage(), Stage::Ready);
