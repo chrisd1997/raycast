@@ -1,0 +1,787 @@
+//! All screens and dialogs.
+
+use crate::app::{Action, BannerKind, Beam, Dialog, Screen, Target};
+use crate::settings::Resolution;
+use crate::theme::{self, ButtonKind};
+use beam_proto::Platform;
+use egui::{
+    Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, RichText, ScrollArea, Sense, Stroke, StrokeKind,
+    TextEdit, Ui, UiBuilder, pos2, vec2,
+};
+use std::time::{Duration, Instant};
+
+const CONTENT_WIDTH: f32 = 980.0;
+
+pub fn draw(ctx: &egui::Context, beam: &mut Beam) {
+    match &beam.screen {
+        Screen::Home => home(ctx, beam),
+        Screen::Connecting { .. } => connecting(ctx, beam),
+        Screen::Streaming(_) => streaming(ctx, beam),
+    }
+    dialogs(ctx, beam);
+    banner(ctx, beam);
+}
+
+fn hotkey_label() -> &'static str {
+    if cfg!(target_os = "macos") { "Ctrl+Option+Shift" } else { "Ctrl+Alt+Shift" }
+}
+
+fn platform_glyph(p: Option<Platform>) -> &'static str {
+    match p {
+        Some(Platform::MacOs) => "💻",
+        _ => "🖥",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Home
+// ---------------------------------------------------------------------------
+
+fn home(ctx: &egui::Context, beam: &mut Beam) {
+    // Ctrl+, (Cmd+, on macOS) opens Settings, as in most desktop apps.
+    if beam.dialog.is_none() && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Comma)) {
+        beam.dialog = Some(Dialog::Settings);
+    }
+    // Keep host status, the controller list and discovery fresh.
+    ctx.request_repaint_after(Duration::from_millis(if beam.host.is_some() { 500 } else { 1000 }));
+    egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ctx, |ui| {
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let avail = ui.available_width();
+            let width = avail.min(CONTENT_WIDTH + 64.0);
+            let side = ((avail - width) / 2.0).max(0.0) + 32.0;
+            Frame::new().inner_margin(Margin { left: side as i8, right: side as i8, top: 0, bottom: 28 }).show(ui, |ui| {
+                ui.set_max_width(width - 64.0);
+                top_bar(ui, beam);
+                ui.add_space(6.0);
+                share_card(ui, beam);
+                ui.add_space(30.0);
+                hosts_section(ui, beam);
+                ui.add_space(30.0);
+                controllers_section(ui, beam);
+            });
+        });
+    });
+}
+
+fn top_bar(ui: &mut Ui, beam: &mut Beam) {
+    ui.add_space(22.0);
+    ui.horizontal(|ui| {
+        logo(ui, 32.0);
+        ui.add_space(4.0);
+        ui.label(RichText::new("Beam").text_style(theme::title()).size(26.0));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::button(ui, ButtonKind::Ghost, "⚙  Settings").clicked() {
+                beam.dialog = Some(Dialog::Settings);
+            }
+        });
+    });
+    ui.add_space(4.0);
+    ui.label(theme::dim("Play games from another computer on your network."));
+    ui.add_space(18.0);
+}
+
+/// The app mark: a light source with a beam.
+fn logo(ui: &mut Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same((size * 0.28) as u8), theme::ACCENT);
+    let c = rect.left_center() + vec2(size * 0.32, 0.0);
+    p.circle_filled(c, size * 0.13, Color32::WHITE);
+    let tip = rect.right_center() - vec2(size * 0.14, 0.0);
+    let spread = size * 0.22;
+    let beam_shape = vec![c + vec2(size * 0.08, -size * 0.07), pos2(tip.x, tip.y - spread), pos2(tip.x, tip.y + spread), c + vec2(size * 0.08, size * 0.07)];
+    p.add(egui::Shape::convex_polygon(beam_shape, Color32::from_white_alpha(170), Stroke::NONE));
+}
+
+fn section_title(ui: &mut Ui, title: &str) {
+    ui.label(RichText::new(title).text_style(theme::subheading()));
+}
+
+fn share_card(ui: &mut Ui, beam: &mut Beam) {
+    section_title(ui, "This computer");
+    ui.add_space(4.0);
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let mut sharing = beam.host.is_some();
+        ui.horizontal(|ui| {
+            theme::icon_tile(ui, platform_glyph(Some(Platform::current())), theme::ACCENT, 48.0);
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.add_space(3.0);
+                ui.label(theme::strong(&beam.settings.device_name).size(17.0));
+                let sub = if sharing { "Sharing · others on your network can connect" } else { "Not sharing" };
+                ui.label(theme::dim(format!("{} · {sub}", Platform::current().label())));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::toggle(ui, &mut sharing).changed() {
+                    beam.set_sharing(sharing);
+                }
+                ui.label(theme::dim("Share this computer"));
+            });
+        });
+
+        if let Some(err) = &beam.host_error {
+            ui.add_space(10.0);
+            note(ui, theme::BAD, &format!("Couldn't start sharing: {err}"));
+        }
+        let Some(host) = &beam.host else { return };
+        let status = host.status();
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(12.0);
+
+        if let Some(s) = &status.session {
+            ui.horizontal(|ui| {
+                theme::status_dot(ui, theme::GOOD);
+                ui.label(theme::strong(format!("Streaming to {}", s.client_name)).size(16.0));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::button(ui, ButtonKind::Danger, "Disconnect").clicked() {
+                        host.disconnect_client();
+                    }
+                });
+            });
+            let mut parts = vec![
+                format!("{}×{}", s.width, s.height),
+                format!("{:.0} fps", s.fps),
+                format!("{:.1} Mbps", s.bitrate_kbps / 1000.0),
+                format!("{:.1} ms encode", s.encode_ms),
+            ];
+            if s.controllers > 0 {
+                parts.push(format!("{} controller{}", s.controllers, if s.controllers == 1 { "" } else { "s" }));
+            }
+            if !s.audio {
+                parts.push("no audio".into());
+            }
+            ui.label(theme::faint(parts.join("  ·  ")));
+        } else {
+            let mut regenerate = false;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(theme::faint("PIN"));
+                    ui.label(
+                        RichText::new(theme::spaced_pin(&beam.settings.host_pin))
+                            .family(theme::bold())
+                            .size(34.0)
+                            .color(theme::TEXT),
+                    );
+                    ui.label(theme::dim("Enter this PIN on the computer you're connecting from."));
+                    let addrs = beam_client::discovery::local_addresses();
+                    if !addrs.is_empty() {
+                        let list: Vec<String> = addrs.iter().map(|a| a.to_string()).collect();
+                        ui.label(theme::faint(format!("Address: {}", list.join(", "))));
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::button(ui, ButtonKind::Ghost, "New PIN").on_hover_text("Anyone using the old PIN will need the new one").clicked() {
+                        regenerate = true;
+                    }
+                });
+            });
+            if regenerate {
+                beam.new_pin();
+            }
+        }
+
+        if let Some(note_text) = &status.gamepad_note {
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                theme::status_dot(ui, theme::WARN);
+                if cfg!(windows) {
+                    ui.label(theme::dim(format!("Controllers: {note_text}.")));
+                    ui.hyperlink_to("Get ViGEmBus", "https://github.com/nefarius/ViGEmBus/releases/latest");
+                } else {
+                    ui.label(theme::dim(format!("Controllers: {note_text}.")));
+                }
+            });
+        }
+        if let Some(err) = &status.last_error {
+            ui.add_space(6.0);
+            note(ui, theme::BAD, err);
+        }
+        for hint in beam_host::platform_hints() {
+            ui.add_space(6.0);
+            note(ui, theme::WARN, &hint);
+        }
+    });
+}
+
+fn note(ui: &mut Ui, color: Color32, text: &str) {
+    ui.horizontal_wrapped(|ui| {
+        theme::status_dot(ui, color);
+        ui.label(theme::dim(text));
+    });
+}
+
+struct HostEntry {
+    target: Target,
+    detail: String,
+    status: (&'static str, Color32),
+    this_computer: bool,
+}
+
+fn host_entries(beam: &Beam) -> Vec<HostEntry> {
+    let mut entries = Vec::new();
+    let discovered = beam.discovery.hosts();
+    for h in &discovered {
+        let this_computer = h.info.host_id == beam.settings.host_id;
+        let status = match &h.info.busy_with {
+            Some(_) if this_computer => ("Streaming", theme::GOOD),
+            Some(_) => ("In use", theme::WARN),
+            None => ("Available", theme::GOOD),
+        };
+        let ip = h.addr.ip().to_string();
+        entries.push(HostEntry {
+            target: Target {
+                name: h.info.name.clone(),
+                addr: h.addr.to_string(),
+                host_id: Some(h.info.host_id),
+                platform: Some(h.info.platform),
+                pin: String::new(),
+            },
+            detail: format!("{} · {}", h.info.platform.label(), if this_computer { "this computer".into() } else { ip }),
+            status,
+            this_computer,
+        });
+    }
+    // Computers used before that aren't answering discovery (other subnet, VPN…).
+    for k in &beam.settings.known_hosts {
+        let seen = discovered.iter().any(|d| Some(d.info.host_id) == k.host_id || d.addr.to_string() == k.addr);
+        if !seen {
+            entries.push(HostEntry {
+                target: Target { name: k.name.clone(), addr: k.addr.clone(), host_id: k.host_id, platform: k.platform, pin: String::new() },
+                detail: format!("{} · {}", k.platform.map_or("Saved", |p| p.label()), k.addr.trim_end_matches(":47900")),
+                status: ("Not found", theme::TEXT_FAINT),
+                this_computer: false,
+            });
+        }
+    }
+    entries
+}
+
+fn hosts_section(ui: &mut Ui, beam: &mut Beam) {
+    let entries = host_entries(beam);
+    ui.horizontal(|ui| {
+        section_title(ui, "Computers on your network");
+        ui.add_space(6.0);
+        ui.add(egui::Spinner::new().size(14.0).color(theme::TEXT_FAINT));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::button(ui, ButtonKind::Ghost, "+  Add by address").clicked() {
+                beam.dialog = Some(Dialog::AddHost { addr: String::new() });
+            }
+        });
+    });
+    ui.add_space(6.0);
+
+    if entries.is_empty() {
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(18.0);
+                ui.label(RichText::new("📡").size(34.0).color(theme::TEXT_FAINT));
+                ui.add_space(6.0);
+                ui.label(theme::strong("Looking for computers…").size(16.0));
+                ui.add_space(2.0);
+                ui.label(theme::dim(
+                    "Open Beam on the computer you want to play from and turn on \"Share this computer\".\nBoth computers need to be on the same network.",
+                ));
+                ui.add_space(18.0);
+            });
+        });
+        return;
+    }
+
+    let gap = 14.0;
+    let avail = ui.available_width();
+    let cols = ((avail + gap) / (280.0 + gap)).floor().max(1.0);
+    let card_w = (avail - gap * (cols - 1.0)) / cols;
+    let mut clicked = None;
+    for row in entries.chunks(cols as usize) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for entry in row {
+                if host_card(ui, entry, card_w) {
+                    clicked = Some(entry.target.clone());
+                }
+            }
+        });
+        ui.add_space(gap - 8.0);
+    }
+    if let Some(target) = clicked {
+        beam.connect(target);
+    }
+}
+
+fn host_card(ui: &mut Ui, entry: &HostEntry, width: f32) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 170.0), Sense::click());
+    let hovered = response.hovered();
+    let fill = if hovered { theme::SURFACE_HOVER } else { theme::SURFACE };
+    let stroke = if hovered { theme::ACCENT.gamma_multiply(0.6) } else { theme::BORDER };
+    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink(18.0)).layout(Layout::top_down(Align::Min)));
+    child.horizontal(|ui| {
+        theme::icon_tile(ui, platform_glyph(entry.target.platform), theme::ACCENT, 40.0);
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            let (text, color) = entry.status;
+            Frame::new()
+                .fill(color.gamma_multiply(0.14))
+                .corner_radius(CornerRadius::same(20))
+                .inner_margin(Margin::symmetric(9, 3))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(text).size(12.0).color(color));
+                });
+        });
+    });
+    child.add_space(10.0);
+    child.label(theme::strong(&entry.target.name).size(16.0));
+    child.label(theme::faint(&entry.detail));
+    child.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        let label = if entry.this_computer { "Connect to yourself (test) →" } else { "Connect →" };
+        let color = if hovered { theme::ACCENT_HOVER } else { theme::ACCENT };
+        ui.label(RichText::new(label).family(theme::bold()).size(13.5).color(color));
+    });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn controllers_section(ui: &mut Ui, beam: &Beam) {
+    section_title(ui, "Controllers");
+    ui.add_space(4.0);
+    let pads = beam.gamepads.connected();
+    ui.horizontal_wrapped(|ui| {
+        if pads.is_empty() {
+            ui.label(theme::dim("No controllers connected. Plug one in or pair it over Bluetooth to use it while streaming."));
+        }
+        for (i, name) in pads.iter().enumerate() {
+            Frame::new()
+                .fill(theme::SURFACE)
+                .stroke(Stroke::new(1.0, theme::BORDER))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("🎮").size(16.0).color(theme::ACCENT));
+                        ui.label(theme::strong(name));
+                        ui.label(theme::faint(format!("Player {}", i + 1)));
+                    });
+                });
+        }
+    });
+    ui.add_space(26.0);
+    ui.label(theme::faint(format!(
+        "While streaming: click to control · {} + M for the menu · {} + F full screen",
+        hotkey_label(),
+        hotkey_label()
+    )));
+}
+
+// ---------------------------------------------------------------------------
+// Connecting & streaming
+// ---------------------------------------------------------------------------
+
+fn connecting(ctx: &egui::Context, beam: &mut Beam) {
+    let Screen::Connecting { target, since } = &beam.screen else { return };
+    let name = target.name.clone();
+    let slow = since.elapsed() > Duration::from_secs(4);
+    let mut cancel = false;
+    egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ctx, |ui| {
+        center_card(ui, 380.0, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(8.0);
+                ui.add(egui::Spinner::new().size(34.0).color(theme::ACCENT));
+                ui.add_space(14.0);
+                ui.label(theme::strong(format!("Connecting to {name}")).size(17.0));
+                ui.add_space(2.0);
+                ui.label(theme::dim(if slow { "Still trying… check that sharing is on over there." } else { "Starting the stream" }));
+                ui.add_space(16.0);
+                if theme::button(ui, ButtonKind::Secondary, "Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+    });
+    ctx.request_repaint_after(Duration::from_millis(250));
+    if cancel {
+        beam.cancel_connect();
+    }
+}
+
+fn center_card(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    let rect = ui.max_rect();
+    let card_rect = egui::Rect::from_center_size(rect.center(), vec2(width, 10.0));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(egui::Rect::from_min_size(
+        pos2(card_rect.left(), rect.center().y - 110.0),
+        vec2(width, 400.0),
+    )));
+    theme::card().inner_margin(Margin::same(26)).show(&mut child, |ui| {
+        ui.set_width(width - 52.0);
+        add(ui);
+    });
+}
+
+fn overlay_frame() -> Frame {
+    Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(14, 16, 21, 225))
+        .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(14, 9))
+}
+
+fn streaming(ctx: &egui::Context, beam: &mut Beam) {
+    let show_stats = beam.settings.show_stats;
+    let fullscreen = beam.fullscreen;
+    let Screen::Streaming(stream) = &mut beam.screen else { return };
+    let stats = stream.session.stats();
+
+    if !stream.first_frame {
+        egui::Area::new(Id::new("starting")).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+            overlay_frame().inner_margin(Margin::symmetric(22, 16)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(18.0).color(theme::ACCENT));
+                    ui.label(theme::strong(format!("Waiting for {}…", stream.target.name)));
+                });
+            });
+        });
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+
+    if show_stats && !stream.menu {
+        egui::Area::new(Id::new("stats")).anchor(Align2::LEFT_TOP, vec2(12.0, 12.0)).interactable(false).show(ctx, |ui| {
+            overlay_frame().show(ui, |ui| {
+                stats_lines(ui, &stats);
+            });
+        });
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
+    let recent = stream.started.elapsed() < Duration::from_secs(6);
+    if stream.first_frame && !stream.menu && (!stream.captured || recent || stream.view_only) {
+        let text = if stream.view_only {
+            format!("Viewing this computer · input is off to avoid a loop  ·  {} + M for menu", hotkey_label())
+        } else if stream.captured {
+            format!("{} + M opens the menu", hotkey_label())
+        } else {
+            format!("Click to control  ·  {} + M for menu", hotkey_label())
+        };
+        egui::Area::new(Id::new("hint")).anchor(Align2::CENTER_TOP, vec2(0.0, 14.0)).interactable(false).show(ctx, |ui| {
+            overlay_frame().corner_radius(CornerRadius::same(20)).show(ui, |ui| {
+                ui.label(RichText::new(text).color(theme::TEXT).size(13.5));
+            });
+        });
+        if recent {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
+    if stream.menu {
+        stream_menu(ctx, beam, &stats, fullscreen);
+    }
+}
+
+fn stats_lines(ui: &mut Ui, s: &beam_client::Stats) {
+    let line = format!(
+        "{}×{}  ·  {:.0} fps  ·  {:.1} Mbps\nnetwork {:.1} ms  ·  decode {:.1} ms  ·  lost {}",
+        s.width,
+        s.height,
+        s.fps,
+        s.bitrate_kbps / 1000.0,
+        s.rtt_ms,
+        s.decode_ms,
+        s.lost_frames
+    );
+    ui.label(RichText::new(line).monospace().size(12.5).color(theme::TEXT));
+}
+
+fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats, fullscreen: bool) {
+    let name = match &beam.screen {
+        Screen::Streaming(s) => s.target.name.clone(),
+        _ => return,
+    };
+    let mut close = false;
+    let mut disconnect = false;
+    let mut toggle_full = false;
+    let modal = egui::Modal::new(Id::new("stream-menu"))
+        .backdrop_color(Color32::from_black_alpha(150))
+        .frame(Frame::new().fill(theme::RAISED).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(CornerRadius::same(18)).inner_margin(Margin::same(24)))
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.horizontal(|ui| {
+                logo(ui, 26.0);
+                ui.label(RichText::new(&name).text_style(theme::subheading()).size(18.0));
+            });
+            ui.add_space(10.0);
+            Frame::new().fill(theme::BG).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                stats_lines(ui, stats);
+            });
+            ui.add_space(14.0);
+            let full = ui.available_width();
+            ui.spacing_mut().item_spacing.y = 8.0;
+            if wide_button(ui, ButtonKind::Primary, "Resume", full).clicked() {
+                close = true;
+            }
+            if wide_button(ui, ButtonKind::Secondary, if fullscreen { "Exit full screen" } else { "Full screen" }, full).clicked() {
+                toggle_full = true;
+            }
+            ui.horizontal(|ui| {
+                ui.label(theme::dim("Show performance stats"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::toggle(ui, &mut beam.settings.show_stats).changed() {
+                        beam.settings.save();
+                    }
+                });
+            });
+            if wide_button(ui, ButtonKind::Danger, "Disconnect", full).clicked() {
+                disconnect = true;
+            }
+            ui.add_space(10.0);
+            let k = hotkey_label();
+            ui.label(theme::faint(format!("{k} + M  menu\n{k} + Z  release / capture mouse\n{k} + F  full screen\n{k} + S  stats\n{k} + Q  disconnect")));
+        });
+    if (modal.should_close() || close)
+        && let Some(s) = beam.stream_mut() {
+            s.menu = false;
+        }
+    if toggle_full {
+        beam.actions.push(Action::Fullscreen(!fullscreen));
+    }
+    if disconnect {
+        beam.disconnect();
+    }
+}
+
+fn wide_button(ui: &mut Ui, kind: ButtonKind, label: &str, width: f32) -> egui::Response {
+    theme::button_sized(ui, kind, label, width)
+}
+
+// ---------------------------------------------------------------------------
+// Dialogs & banner
+// ---------------------------------------------------------------------------
+
+fn dialog_frame() -> Frame {
+    Frame::new()
+        .fill(theme::RAISED)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(18))
+        .inner_margin(Margin::same(26))
+}
+
+fn dialogs(ctx: &egui::Context, beam: &mut Beam) {
+    let Some(dialog) = beam.dialog.take() else { return };
+    let mut keep = true;
+    let mut next: Option<Dialog> = None;
+    let mut connect_to: Option<Target> = None;
+    match dialog {
+        Dialog::Pin { target, mut pin, error } => {
+            let modal = egui::Modal::new(Id::new("pin")).frame(dialog_frame()).show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(RichText::new("Enter PIN").text_style(egui::TextStyle::Heading));
+                ui.add_space(2.0);
+                ui.label(theme::dim(format!("Type the PIN shown on {} under \"This computer\".", target.name)));
+                ui.add_space(14.0);
+                let edit = ui.add(
+                    TextEdit::singleline(&mut pin)
+                        .hint_text("123456")
+                        .font(egui::FontId::new(28.0, theme::bold()))
+                        .horizontal_align(Align::Center)
+                        .char_limit(6)
+                        .desired_width(f32::INFINITY)
+                        .margin(Margin::symmetric(12, 10)),
+                );
+                pin.retain(|c| c.is_ascii_digit());
+                if !edit.has_focus() && !edit.lost_focus() {
+                    edit.request_focus();
+                }
+                if let Some(e) = &error {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(e).color(theme::BAD).size(13.0));
+                }
+                ui.add_space(16.0);
+                let submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let ready = pin.len() == 6;
+                        let connect = ui.add_enabled_ui(ready, |ui| theme::button(ui, ButtonKind::Primary, "Connect")).inner;
+                        if (connect.clicked() || submit) && ready {
+                            connect_to = Some(Target { pin: pin.clone(), ..target.clone() });
+                        }
+                        if theme::button(ui, ButtonKind::Ghost, "Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+            });
+            if modal.should_close() {
+                keep = false;
+            }
+            if keep && connect_to.is_none() {
+                next = Some(Dialog::Pin { target, pin, error });
+            }
+        }
+        Dialog::AddHost { mut addr } => {
+            let modal = egui::Modal::new(Id::new("add-host")).frame(dialog_frame()).show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.label(RichText::new("Add a computer").text_style(egui::TextStyle::Heading));
+                ui.add_space(2.0);
+                ui.label(theme::dim("If a computer doesn't show up automatically, enter its IP address or name."));
+                ui.add_space(14.0);
+                let edit = ui.add(
+                    TextEdit::singleline(&mut addr)
+                        .hint_text("192.168.1.20")
+                        .font(egui::FontId::proportional(17.0))
+                        .desired_width(f32::INFINITY)
+                        .margin(Margin::symmetric(12, 9)),
+                );
+                if !edit.has_focus() && !edit.lost_focus() {
+                    edit.request_focus();
+                }
+                ui.add_space(6.0);
+                ui.label(theme::faint("On the other computer, Beam shows its address while sharing is on — or look it up in network settings."));
+                ui.add_space(16.0);
+                let submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let ready = !addr.trim().is_empty();
+                    let go = ui.add_enabled_ui(ready, |ui| theme::button(ui, ButtonKind::Primary, "Continue")).inner;
+                    if (go.clicked() || submit) && ready {
+                        let a = addr.trim().to_string();
+                        connect_to = Some(Target { name: a.clone(), addr: a, host_id: None, platform: None, pin: String::new() });
+                    }
+                    if theme::button(ui, ButtonKind::Ghost, "Cancel").clicked() {
+                        keep = false;
+                    }
+                });
+            });
+            if modal.should_close() {
+                keep = false;
+            }
+            if keep && connect_to.is_none() {
+                next = Some(Dialog::AddHost { addr });
+            }
+        }
+        Dialog::Settings => {
+            let max_h = (ctx.content_rect().height() - 90.0).max(200.0);
+            let modal = egui::Modal::new(Id::new("settings")).frame(dialog_frame()).show(ctx, |ui| {
+                ScrollArea::vertical().max_height(max_h).min_scrolled_height(max_h).show(ui, |ui| settings_body(ui, beam, &mut keep));
+            });
+            if modal.should_close() {
+                keep = false;
+            }
+            if keep {
+                next = Some(Dialog::Settings);
+            } else {
+                beam.settings.save();
+                beam.push_host_config();
+            }
+        }
+    }
+    beam.dialog = next;
+    if let Some(target) = connect_to {
+        beam.connect(target);
+    }
+}
+
+fn setting_row(ui: &mut Ui, label: &str, hint: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(theme::strong(label));
+            if !hint.is_empty() {
+                ui.label(theme::faint(hint));
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    });
+    ui.add_space(10.0);
+}
+
+fn settings_body(ui: &mut Ui, beam: &mut Beam, keep: &mut bool) {
+    ui.set_width(520.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Settings").text_style(egui::TextStyle::Heading));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::button(ui, ButtonKind::Primary, "Done").clicked() {
+                *keep = false;
+            }
+        });
+    });
+    ui.add_space(14.0);
+
+    ui.label(theme::faint("THIS COMPUTER"));
+    ui.add_space(4.0);
+    setting_row(ui, "Name", "Shown to other computers", |ui| {
+        ui.add(TextEdit::singleline(&mut beam.settings.device_name).desired_width(220.0).margin(Margin::symmetric(10, 7)));
+    });
+    let mut share = beam.settings.share_on_start;
+    setting_row(ui, "Share when Beam opens", "", |ui| {
+        if theme::toggle(ui, &mut share).changed() {
+            beam.settings.share_on_start = share;
+        }
+    });
+
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(theme::faint("STREAM QUALITY  ·  used for your next connection"));
+    ui.add_space(4.0);
+    let s = &mut beam.settings;
+    setting_row(ui, "Resolution", "Largest picture size", |ui| {
+        let opts: Vec<(Resolution, &str)> = Resolution::ALL.iter().map(|r| (*r, r.label())).collect();
+        theme::segmented(ui, &mut s.resolution, &opts);
+    });
+    setting_row(ui, "Frame rate", "", |ui| {
+        theme::segmented(ui, &mut s.fps, &[(30, "30"), (60, "60"), (120, "120")]);
+    });
+    setting_row(ui, "Bitrate", "Higher looks better, needs a faster network", |ui| {
+        ui.allocate_ui_with_layout(vec2(250.0, 30.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().slider_width = 160.0;
+            ui.add(egui::Slider::new(&mut s.bitrate_mbps, 3..=100).suffix(" Mbps"));
+        });
+    });
+
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(theme::faint("WHILE STREAMING"));
+    ui.add_space(4.0);
+    setting_row(ui, "Play sound", "Hear the other computer's audio here", |ui| {
+        theme::toggle(ui, &mut s.audio);
+    });
+    let mut low = s.low_latency;
+    setting_row(ui, "Lowest latency", "Shows frames immediately; may cause tearing", |ui| {
+        theme::toggle(ui, &mut low);
+    });
+    if low != s.low_latency {
+        s.low_latency = low;
+        beam.actions.push(Action::PresentMode);
+    }
+    let s = &mut beam.settings;
+    setting_row(ui, "Performance stats", "Overlay with frame rate, bitrate and latency", |ui| {
+        theme::toggle(ui, &mut s.show_stats);
+    });
+}
+
+fn banner(ctx: &egui::Context, beam: &mut Beam) {
+    let Some(b) = &beam.banner else { return };
+    if Instant::now() > b.until {
+        beam.banner = None;
+        return;
+    }
+    let (color, glyph) = match b.kind {
+        BannerKind::Info => (theme::ACCENT, "ℹ"),
+        BannerKind::Error => (theme::BAD, "⚠"),
+    };
+    let text = b.text.clone();
+    let mut dismiss = false;
+    egui::Area::new(Id::new("banner")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -22.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+        overlay_frame().inner_margin(Margin::symmetric(16, 11)).show(ui, |ui| {
+            ui.set_max_width(560.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(glyph).color(color).size(16.0));
+                ui.label(RichText::new(text).color(theme::TEXT));
+                ui.add_space(8.0);
+                if ui.add(egui::Label::new(theme::faint("✕")).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    dismiss = true;
+                }
+            });
+        });
+    });
+    ctx.request_repaint_after(Duration::from_millis(500));
+    if dismiss {
+        beam.banner = None;
+    }
+}

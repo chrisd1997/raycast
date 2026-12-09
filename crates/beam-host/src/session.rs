@@ -1,0 +1,457 @@
+//! One streaming session: handshake, video pipeline, audio, and input.
+
+use crate::audio::AudioCapture;
+use crate::capture::{self, Capturer};
+use crate::convert::{I420, fit_size};
+use crate::encoder::VideoEncoder;
+use crate::input::{Gamepads, KeyboardMouse};
+use crate::Shared;
+use anyhow::Result;
+use beam_proto::udp::{self, ClientPacket};
+use beam_proto::*;
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
+use std::io::ErrorKind;
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Live information about the connected client, for the host UI.
+#[derive(Debug, Clone)]
+pub struct SessionStatus {
+    pub client_name: String,
+    pub client_addr: SocketAddr,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub bitrate_kbps: f32,
+    /// Capture + convert + encode time per frame.
+    pub encode_ms: f32,
+    pub controllers: u8,
+    pub audio: bool,
+    pub started: Instant,
+}
+
+pub(crate) struct SessionCtl {
+    pub id: u64,
+    pub client_ip: IpAddr,
+    client_udp: Mutex<Option<SocketAddr>>,
+    stop: AtomicBool,
+    keyframe: AtomicBool,
+    kbm: Mutex<KeyboardMouse>,
+    gamepads: Gamepads,
+    pad_seq: Mutex<[Option<u32>; MAX_GAMEPADS as usize]>,
+    pads_connected: AtomicU8,
+    control_tx: Sender<HostMsg>,
+}
+
+impl SessionCtl {
+    pub fn end(&self, message: &str) {
+        if !self.stop.swap(true, Ordering::SeqCst) {
+            log::info!("ending session: {message}");
+            let _ = self.control_tx.send(HostMsg::Goodbye { message: message.to_string() });
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    pub fn on_udp(&self, socket: &UdpSocket, from: SocketAddr, packet: ClientPacket) {
+        match packet {
+            ClientPacket::Hello { .. } => {
+                let mut addr = self.client_udp.lock().unwrap();
+                if *addr != Some(from) {
+                    log::info!("client media address is {from}");
+                    *addr = Some(from);
+                    self.keyframe.store(true, Ordering::SeqCst);
+                }
+                let _ = socket.send_to(&udp::encode_hello_ack(self.id), from);
+            }
+            ClientPacket::MouseMove { dx, dy, .. } => self.kbm.lock().unwrap().mouse_move(dx as i32, dy as i32),
+            ClientPacket::Gamepad { seq, pad, connected, state, .. } => {
+                if pad >= MAX_GAMEPADS {
+                    return;
+                }
+                {
+                    let mut seqs = self.pad_seq.lock().unwrap();
+                    let slot = &mut seqs[pad as usize];
+                    if let Some(last) = *slot {
+                        // Drop duplicates and packets that arrived out of order.
+                        if (seq.wrapping_sub(last) as i32) <= 0 {
+                            return;
+                        }
+                    }
+                    *slot = Some(seq);
+                }
+                let bit = 1u8 << pad;
+                if connected {
+                    self.pads_connected.fetch_or(bit, Ordering::Relaxed);
+                } else {
+                    self.pads_connected.fetch_and(!bit, Ordering::Relaxed);
+                }
+                self.gamepads.update(pad, connected, state);
+            }
+        }
+    }
+}
+
+fn reject(stream: &mut TcpStream, reason: RejectReason, message: impl Into<String>) {
+    let message = message.into();
+    log::info!("rejecting {:?}: {message}", stream.peer_addr().ok());
+    let _ = write_msg(stream, &HostMsg::Rejected { reason, message });
+}
+
+/// Runs on its own thread for each incoming TCP connection.
+pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr: SocketAddr) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let hello = match read_msg::<_, ClientMsg>(&mut stream) {
+        Ok(ClientMsg::Hello(h)) => h,
+        _ => return,
+    };
+    log::info!("connection from {} ({addr})", hello.client_name);
+
+    if hello.version != PROTOCOL_VERSION {
+        return reject(&mut stream, RejectReason::VersionMismatch, "This computer runs a different version of Beam.");
+    }
+
+    // PIN check with brute-force protection.
+    {
+        let mut failed = shared.failed_pins.lock().unwrap();
+        if let Some((count, since)) = failed.get(&addr.ip())
+            && *count >= 5 && since.elapsed() < Duration::from_secs(60) {
+                return reject(&mut stream, RejectReason::TooManyAttempts, "Too many wrong PINs. Try again in a minute.");
+            }
+        let pin = shared.config.lock().unwrap().pin.clone();
+        if hello.pin.trim() != pin {
+            let entry = failed.entry(addr.ip()).or_insert((0, Instant::now()));
+            if entry.1.elapsed() > Duration::from_secs(60) {
+                *entry = (0, Instant::now());
+            }
+            entry.0 += 1;
+            drop(failed);
+            std::thread::sleep(Duration::from_millis(500));
+            return reject(&mut stream, RejectReason::WrongPin, "That PIN isn't right.");
+        }
+        failed.remove(&addr.ip());
+    }
+
+    // One client at a time; the same machine reconnecting replaces its old session.
+    let existing = shared.session.lock().unwrap().clone();
+    if let Some(old) = existing {
+        if old.client_ip == addr.ip() {
+            old.end("Reconnected.");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while shared.session.lock().unwrap().is_some() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        } else {
+            let who = shared.status.lock().unwrap().session.as_ref().map(|s| s.client_name.clone()).unwrap_or_default();
+            return reject(&mut stream, RejectReason::Busy, format!("This computer is already streaming to {who}."));
+        }
+    }
+
+    let max = (hello.max_width.max(320), hello.max_height.max(240));
+    let fps = hello.fps.clamp(10, 240);
+    let bitrate = hello.bitrate_kbps.clamp(500, 150_000);
+
+    let capturer = match capture::open_main_display(fps, |native| fit_size(native, max)) {
+        Ok(c) => c,
+        Err(e) => {
+            set_error(&shared, format!("Screen capture failed: {e:#}"));
+            return reject(&mut stream, RejectReason::HostError, format!("The host couldn't capture its screen: {e:#}"));
+        }
+    };
+    let (width, height) = fit_size(capturer.native_size(), max);
+
+    let (control_tx, control_rx) = unbounded::<HostMsg>();
+    let rumble_tx = control_tx.clone();
+    let gamepads = Gamepads::start(Box::new(move |pad, large, small| {
+        let _ = rumble_tx.send(HostMsg::Rumble { pad, large, small });
+    }));
+    let ctl = Arc::new(SessionCtl {
+        id: rand::random::<u64>() | 1,
+        client_ip: addr.ip(),
+        client_udp: Mutex::new(None),
+        stop: AtomicBool::new(false),
+        keyframe: AtomicBool::new(true),
+        kbm: Mutex::new(KeyboardMouse::default()),
+        gamepads,
+        pad_seq: Mutex::new([None; MAX_GAMEPADS as usize]),
+        pads_connected: AtomicU8::new(0),
+        control_tx,
+    });
+
+    let audio = if hello.audio { start_audio(&shared, &ctl) } else { None };
+
+    let config = shared.config.lock().unwrap().clone();
+    let welcome = Welcome {
+        host_name: config.name,
+        host_id: config.host_id,
+        host_platform: Platform::current(),
+        session_id: ctl.id,
+        width,
+        height,
+        fps,
+        audio_sample_rate: audio.as_ref().map_or(0, |a| a.sample_rate),
+        audio_channels: 2,
+        gamepads_supported: ctl.gamepads.supported(),
+    };
+    if write_msg(&mut stream, &HostMsg::Welcome(welcome)).is_err() {
+        return;
+    }
+
+    *shared.session.lock().unwrap() = Some(ctl.clone());
+    {
+        let mut status = shared.status.lock().unwrap();
+        status.last_error = None;
+        status.session = Some(SessionStatus {
+            client_name: hello.client_name.clone(),
+            client_addr: addr,
+            width,
+            height,
+            fps: 0.0,
+            bitrate_kbps: 0.0,
+            encode_ms: 0.0,
+            controllers: 0,
+            audio: audio.is_some(),
+            started: Instant::now(),
+        });
+    }
+    log::info!("streaming to {} at {width}x{height} {fps} fps, {bitrate} kbps", hello.client_name);
+
+    // Control writer.
+    let writer = {
+        let ctl = ctl.clone();
+        let stream = stream.try_clone().expect("cloning TCP stream");
+        std::thread::Builder::new()
+            .name("beam-control-tx".into())
+            .spawn(move || control_writer(&ctl, stream, control_rx))
+            .expect("spawning thread")
+    };
+
+    // Video pipeline.
+    let video = {
+        let ctl = ctl.clone();
+        let shared = shared.clone();
+        std::thread::Builder::new()
+            .name("beam-video".into())
+            .spawn(move || {
+                if let Err(e) = run_video(&shared, &ctl, capturer, max, fps, bitrate) {
+                    log::error!("video pipeline failed: {e:#}");
+                    set_error(&shared, format!("Streaming stopped: {e:#}"));
+                    ctl.end(&format!("The host hit an error: {e:#}"));
+                }
+            })
+            .expect("spawning thread")
+    };
+
+    // Control reader runs here until the client leaves or the session is ended.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    while !ctl.stopped() {
+        match read_msg::<_, ClientMsg>(&mut stream) {
+            Ok(ClientMsg::RequestKeyframe) => ctl.keyframe.store(true, Ordering::SeqCst),
+            Ok(ClientMsg::Input(input)) => ctl.kbm.lock().unwrap().apply(input),
+            Ok(ClientMsg::Ping { client_time_us }) => {
+                let _ = ctl.control_tx.send(HostMsg::Pong { client_time_us });
+            }
+            Ok(ClientMsg::Goodbye) => {
+                ctl.end("Client disconnected.");
+            }
+            Ok(ClientMsg::Hello(_)) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                ctl.end("Connection timed out.");
+            }
+            Err(_) => ctl.end("Connection lost."),
+        }
+    }
+
+    let _ = video.join();
+    let _ = writer.join();
+    drop(audio);
+    ctl.kbm.lock().unwrap().release_all();
+    {
+        let mut current = shared.session.lock().unwrap();
+        if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &ctl)) {
+            *current = None;
+        }
+    }
+    shared.status.lock().unwrap().session = None;
+    log::info!("session with {} finished", hello.client_name);
+}
+
+fn set_error(shared: &Shared, message: String) {
+    shared.status.lock().unwrap().last_error = Some(message);
+}
+
+fn control_writer(ctl: &SessionCtl, mut stream: TcpStream, rx: Receiver<HostMsg>) {
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(msg) => {
+                let last = matches!(msg, HostMsg::Goodbye { .. });
+                if write_msg(&mut stream, &msg).is_err() || last {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) if ctl.stopped() => break,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    ctl.end("Connection closed.");
+    // Unblocks the reader.
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
+fn start_audio(shared: &Arc<Shared>, ctl: &Arc<SessionCtl>) -> Option<AudioCapture> {
+    // Capturing a Mac's output uses Core Audio process taps (macOS 14.2+, weak-linked).
+    #[cfg(target_os = "macos")]
+    if !crate::capture::macos_at_least(14, 2) {
+        log::warn!("sharing this Mac's sound needs macOS 14.2 or newer; streaming without audio");
+        return None;
+    }
+    let socket = shared.media.try_clone().ok()?;
+    let ctl = ctl.clone();
+    let mut seq: u32 = 0;
+    let mut packet = Vec::with_capacity(udp::AUDIO_HEADER_LEN + 2048);
+    let result = AudioCapture::start(move |pcm: &[i16]| {
+        let Some(dest) = *ctl.client_udp.lock().unwrap() else { return };
+        packet.clear();
+        packet.resize(udp::AUDIO_HEADER_LEN, 0);
+        udp::write_audio_header(&mut packet, 2, seq);
+        for s in pcm {
+            packet.extend_from_slice(&s.to_le_bytes());
+        }
+        let _ = socket.send_to(&packet, dest);
+        seq = seq.wrapping_add(1);
+    });
+    match result {
+        Ok(a) => Some(a),
+        Err(e) => {
+            log::warn!("audio unavailable: {e:#}");
+            None
+        }
+    }
+}
+
+struct Stats {
+    since: Instant,
+    frames: u32,
+    bytes: usize,
+    encode: Duration,
+}
+
+impl Stats {
+    fn new() -> Self {
+        Stats { since: Instant::now(), frames: 0, bytes: 0, encode: Duration::ZERO }
+    }
+}
+
+fn run_video(
+    shared: &Shared,
+    ctl: &SessionCtl,
+    mut cap: Box<dyn Capturer>,
+    max: (u32, u32),
+    fps: u32,
+    bitrate_kbps: u32,
+) -> Result<()> {
+    let mut encoder = VideoEncoder::new(bitrate_kbps, fps)?;
+    let socket = shared.media.try_clone()?;
+    let interval = Duration::from_secs_f64(1.0 / fps as f64);
+    let slack = Duration::from_micros(500);
+    let mut picture = I420::new(2, 2);
+    let mut last_encode: Option<Instant> = None;
+    let mut dirty = false;
+    let mut force_key = true;
+    let mut frame_id: u32 = 0;
+    let mut packet = vec![0u8; udp::VIDEO_HEADER_LEN + udp::MAX_VIDEO_PAYLOAD];
+    let mut stats = Stats::new();
+    let mut capture_failing_since: Option<Instant> = None;
+
+    while !ctl.stopped() {
+        let since = last_encode.map_or(interval, |t| t.elapsed());
+        let wait = if dirty { interval.saturating_sub(since) } else { Duration::from_millis(100) };
+        match cap.acquire(wait) {
+            Ok(true) => {
+                dirty = true;
+                capture_failing_since = None;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                let first = *capture_failing_since.get_or_insert_with(Instant::now);
+                if first.elapsed() > Duration::from_secs(10) {
+                    return Err(e);
+                }
+                log::warn!("capture error (retrying): {e:#}");
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        }
+        if ctl.keyframe.swap(false, Ordering::SeqCst) {
+            force_key = true;
+            dirty = true;
+        }
+        let since = last_encode.map_or(interval, |t| t.elapsed());
+        if !dirty || since + slack < interval {
+            continue;
+        }
+        let Some(dest) = *ctl.client_udp.lock().unwrap() else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+
+        let started = Instant::now();
+        let (w, h) = fit_size(cap.native_size(), max);
+        picture.ensure_size(w as usize, h as usize);
+        cap.read(&mut picture)?;
+        last_encode = Some(started);
+        dirty = false;
+
+        let Some(frame) = encoder.encode(&picture, force_key)? else { continue };
+        if frame.keyframe {
+            force_key = false;
+        }
+        let elapsed = started.elapsed();
+        send_frame(&socket, dest, frame_id, frame.keyframe, frame.data, &mut packet);
+        frame_id = frame_id.wrapping_add(1);
+
+        stats.frames += 1;
+        stats.bytes += frame.data.len();
+        stats.encode += elapsed;
+        let window = stats.since.elapsed();
+        if window >= Duration::from_secs(1) {
+            let secs = window.as_secs_f32();
+            if let Some(s) = shared.status.lock().unwrap().session.as_mut() {
+                s.width = w;
+                s.height = h;
+                s.fps = stats.frames as f32 / secs;
+                s.bitrate_kbps = stats.bytes as f32 * 8.0 / 1000.0 / secs;
+                s.encode_ms = stats.encode.as_secs_f32() * 1000.0 / stats.frames.max(1) as f32;
+                s.controllers = ctl.pads_connected.load(Ordering::Relaxed).count_ones() as u8;
+            }
+            stats = Stats::new();
+        }
+    }
+    Ok(())
+}
+
+fn send_frame(socket: &UdpSocket, dest: SocketAddr, frame_id: u32, keyframe: bool, data: &[u8], packet: &mut [u8]) {
+    let count = data.len().div_ceil(udp::MAX_VIDEO_PAYLOAD);
+    if count > u16::MAX as usize {
+        log::warn!("dropping oversized frame ({} bytes)", data.len());
+        return;
+    }
+    let flags = if keyframe { udp::VIDEO_FLAG_KEYFRAME } else { 0 };
+    for (i, chunk) in data.chunks(udp::MAX_VIDEO_PAYLOAD).enumerate() {
+        udp::write_video_header(packet, flags, frame_id, i as u16, count as u16);
+        let end = udp::VIDEO_HEADER_LEN + chunk.len();
+        packet[udp::VIDEO_HEADER_LEN..end].copy_from_slice(chunk);
+        let _ = socket.send_to(&packet[..end], dest);
+        // Give the NIC and the receiver a moment during big keyframe bursts.
+        if i % 64 == 63 {
+            std::thread::yield_now();
+        }
+    }
+}

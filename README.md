@@ -1,0 +1,104 @@
+# Beam
+
+Stream games from one computer to another on your network, with keyboard,
+mouse, controllers and sound. Written in Rust, runs on Windows and macOS.
+
+One app does both jobs: turn on **Share this computer** on the gaming PC, then
+click it in **Computers on your network** on the other machine and enter the PIN.
+
+## Build and run
+
+Needs Rust 1.90+ (`rustup update`). On Windows you also need the Visual Studio
+C++ build tools; on macOS, the Xcode command-line tools (`xcode-select --install`).
+
+```sh
+cargo run --release -p beam-app        # the app (binary: target/release/beam)
+cargo run --release -p beam-app --example loopback   # headless self-test
+```
+
+### NASM (for whoever builds Beam on x86)
+
+People who *use* Beam never need NASM: the encoder's assembly is compiled into
+the app. Building on an x86 PC or Intel Mac does need **NASM 2.16** for fast
+encoding (1080p: ~3.4 ms/frame with it, ~15.7 ms without):
+
+* Windows: `winget install NASM.NASM --version 2.16.03` (installs to `%LOCALAPPDATA%\bin\NASM`; add that to PATH)
+* Intel Mac: `brew install nasm`. Apple Silicon doesn't need it.
+
+Avoid NASM 3.00–3.02: they crash on OpenH264's assembly. Without a working
+NASM the build still succeeds but prints a warning and uses slower C code. After
+installing or changing NASM, run `cargo clean -p openh264-sys2`, since OpenH264
+doesn't notice on its own.
+
+Measure encoder speed: `cargo test --release -p beam-host encode_speed -- --ignored --nocapture`
+
+### Release builds
+
+These refuse to build without working NASM, so a release is never silently slow:
+
+```sh
+powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1   # Windows → dist\beam.exe
+./scripts/build-release.sh                                            # macOS   → dist/beam
+```
+
+Command-line options, handy for shortcuts: `beam --share`, `beam --connect 192.168.1.20 --pin 123456`.
+
+## Setting up each computer
+
+| | Windows | macOS |
+|---|---|---|
+| Share (host) | Allow Beam through Windows Firewall when asked (Private networks). | Allow **Screen Recording** and **Accessibility** in System Settings → Privacy & Security. Sound needs macOS 14.2+. |
+| Controllers on the host | Install the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases/latest). Beam then shows each controller as an Xbox 360 pad, with rumble. | Not possible: macOS only lets apps create virtual controllers with an entitlement Apple must grant. |
+| Connect (client) | Nothing extra. | Nothing extra. |
+
+Controllers on the client are read with gilrs: Xbox, PlayStation, Switch Pro
+and most others, wired or Bluetooth.
+
+## While streaming
+
+Click the picture to control the other computer. Shortcuts (on a Mac, use Ctrl+Option+Shift):
+
+| Keys | Action |
+|---|---|
+| Ctrl+Alt+Shift+M | Menu (stats, full screen, disconnect) |
+| Ctrl+Alt+Shift+Z | Release / capture the mouse |
+| Ctrl+Alt+Shift+F | Full screen |
+| Ctrl+Alt+Shift+S | Performance stats |
+| Ctrl+Alt+Shift+Q | Disconnect |
+
+Ctrl+, (Cmd+, on Mac) opens Settings: resolution, frame rate, bitrate, sound, lowest-latency mode.
+
+Connecting a computer to itself works as a test. Input is turned off in that
+case (it would loop back), and so is sound (endless echo).
+
+## How it works
+
+```
+ host                                                        client
+ ─────────────────────────────────────────                   ───────────────────────────────────────
+ DXGI Desktop Duplication / ScreenCaptureKit                 UDP receive → reassemble → OpenH264 decode
+   → BGRA→I420 (+scaling, parallel)                            → wgpu (YUV→RGB shader) + egui UI
+   → OpenH264 (multi-slice, multi-thread)  ── UDP 47900 ──▶
+ WASAPI / Core Audio loopback → PCM        ── UDP 47900 ──▶  jitter buffer → resample → cpal
+ SendInput / CGEvent  ◀── TCP 47900 (keys, buttons, wheel, keyframe requests, ping)
+ ViGEmBus pads        ◀── UDP 47900 (mouse motion, controller snapshots)
+ discovery            ◀── UDP 47901 broadcast
+```
+
+* `crates/beam-proto`: wire formats (postcard control messages, hand-packed UDP packets).
+* `crates/beam-host`: capture, conversion, encoding, audio capture, input injection, server.
+* `crates/beam-client`: session, frame reassembly and loss recovery, decoding, audio playback, controllers, discovery.
+* `crates/beam-app`: the `beam` desktop app (winit + wgpu + egui).
+
+Lost video packets are handled by dropping frames until the next keyframe and
+asking the host for one, so you never see smeared, corrupted frames.
+
+To type-check the macOS code from Windows: `rustup target add aarch64-apple-darwin`
+then `cargo check --target aarch64-apple-darwin -p beam-app --no-default-features`.
+
+## Not done yet
+
+* **Hardware encoding/decoding** (NVENC, AMF, Quick Sync, VideoToolbox, D3D11VA). This is the biggest latency and CPU win; the encoder sits behind one type so backends can slot in.
+* **Encryption.** Traffic is not encrypted and the PIN is sent in clear, so use Beam only on networks you trust. Pairing keys + encrypted transport (e.g. QUIC/TLS) are planned.
+* **Forward error correction** for Wi-Fi, so a lost packet doesn't cost a keyframe.
+* Multi-monitor selection, HDR, absolute mouse mode, "⌘ as Ctrl" for Mac→PC, signed installers/app bundle.

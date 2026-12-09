@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/beam-proto", "crates/beam-host", "crates/beam-client", "crates/beam-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/chrisd1997/raycast"
+
+[profile.release]
+debug = 1
+lto = "thin"
+codegen-units = 4
+
+# Video conversion and codecs are far too slow unoptimised; keep dev builds usable.
+[profile.dev.package."*"]
+opt-level = 3
+[profile.dev]
+opt-level = 1

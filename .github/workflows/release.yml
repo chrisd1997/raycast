@@ -1,0 +1,90 @@
+name: Release
+
+# Push a tag like v0.1.0 to build Windows and macOS packages and publish a release.
+# Running it by hand (Actions → Release → Run workflow) only builds the packages.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # NASM 3.00–3.02 crash on OpenH264's assembly; 2.16 is known good.
+  NASM_VERSION: "2.16.03"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install NASM
+        shell: pwsh
+        run: |
+          curl.exe -fsSL --retry 3 -o nasm.zip "https://www.nasm.us/pub/nasm/releasebuilds/$env:NASM_VERSION/win64/nasm-$env:NASM_VERSION-win64.zip"
+          Expand-Archive nasm.zip -DestinationPath $env:RUNNER_TEMP
+          Add-Content $env:GITHUB_PATH "$env:RUNNER_TEMP\nasm-$env:NASM_VERSION"
+      - name: Build
+        shell: pwsh
+        run: ./scripts/build-release.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/Beam-Windows-x64.zip
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build NASM (needed for the Intel slice)
+        run: |
+          curl -fsSL --retry 3 "https://www.nasm.us/pub/nasm/releasebuilds/$NASM_VERSION/nasm-$NASM_VERSION.tar.xz" | tar xJ -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/nasm-$NASM_VERSION"
+          ./configure > /dev/null
+          make -j"$(sysctl -n hw.ncpu)" nasm > /dev/null
+          ./nasm -v
+          echo "$RUNNER_TEMP/nasm-$NASM_VERSION" >> "$GITHUB_PATH"
+      - name: Build universal app
+        run: ./scripts/build-release.sh
+      - name: Check the app
+        run: |
+          lipo -info dist/Beam.app/Contents/MacOS/beam
+          codesign --verify --deep --strict dist/Beam.app
+          # Newer-OS frameworks must be weak-linked so the app opens on older macOS.
+          weak=$(otool -l -arch arm64 dist/Beam.app/Contents/MacOS/beam | grep -A2 LC_LOAD_WEAK_DYLIB | grep name || true)
+          echo "$weak"
+          for fw in ScreenCaptureKit CoreAudio; do
+            echo "$weak" | grep -q "$fw.framework" || echo "::warning::$fw is not weak-linked; Beam may not open on older macOS"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/Beam-macOS.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "Beam ${GITHUB_REF_NAME#v}" \
+            --notes-file packaging/release-notes.md

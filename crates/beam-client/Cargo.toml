@@ -1,0 +1,23 @@
+[package]
+name = "beam-client"
+description = "Beam client: receives and decodes a host's stream and sends input back."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["openh264"]
+openh264 = ["dep:openh264"]
+
+[dependencies]
+beam-proto = { path = "../beam-proto" }
+anyhow = "1.0.105"
+cpal = "0.18.2"
+crossbeam-channel = "0.5.17"
+gilrs = "0.11.2"
+log = "0.4.35"
+openh264 = { version = "0.9.10", optional = true }
+socket2 = "0.6.5"
+if-addrs = "0.16.0"

@@ -1,0 +1,37 @@
+[package]
+name = "beam-app"
+description = "Beam: stream games from one computer to another."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "beam"
+path = "src/main.rs"
+
+[features]
+default = ["openh264"]
+# Software H.264 (works everywhere). Turn off only to type-check other targets
+# without a C++ toolchain: `cargo check --target aarch64-apple-darwin --no-default-features`.
+openh264 = ["beam-host/openh264", "beam-client/openh264"]
+
+[dependencies]
+beam-proto = { path = "../beam-proto" }
+beam-host = { path = "../beam-host", default-features = false }
+beam-client = { path = "../beam-client", default-features = false }
+egui = "0.33.3"
+egui-wgpu = "0.33.3"
+egui-winit = "0.33.3"
+anyhow = "1.0.105"
+log = "0.4.35"
+env_logger = "0.11.13"
+pollster = "1.0.3"
+bytemuck = "1.25.2"
+serde_json = "1.0.157"
+dirs = "7.0.0"
+gethostname = "1.1.0"
+rand = "0.10.4"
+serde = { version = "1.0.230", features = ["derive"] }
+ttf-parser = "0.25"

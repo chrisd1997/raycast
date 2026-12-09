@@ -1,0 +1,28 @@
+# Build settings that make release binaries run on any PC or Mac.
+
+# Bundle the C runtime into beam.exe so it runs without the Visual C++
+# Redistributable installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Beam runs on macOS 11+, but uses newer APIs when present: ScreenCaptureKit
+# (12.3, for sharing a Mac) and Core Audio process taps (14.2, for a Mac host's
+# sound). Weak-linking lets the app start on older versions; the code checks the
+# OS version before touching those APIs.
+[target.aarch64-apple-darwin]
+rustflags = [
+    "-C", "link-arg=-Wl,-weak_framework,ScreenCaptureKit",
+    "-C", "link-arg=-Wl,-weak_framework,CoreAudio",
+]
+
+[target.x86_64-apple-darwin]
+rustflags = [
+    "-C", "link-arg=-Wl,-weak_framework,ScreenCaptureKit",
+    "-C", "link-arg=-Wl,-weak_framework,CoreAudio",
+]
+
+[env]
+MACOSX_DEPLOYMENT_TARGET = "11.0"

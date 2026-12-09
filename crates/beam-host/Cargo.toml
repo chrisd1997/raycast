@@ -1,0 +1,50 @@
+[package]
+name = "beam-host"
+description = "Beam host: captures the screen and audio, encodes them and injects remote input."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["openh264"]
+# Software H.264 encoder that works on every PC and Mac. Disabling it is only
+# useful for type-checking other targets without a C++ toolchain.
+openh264 = ["dep:openh264", "dep:openh264-sys2"]
+
+[dependencies]
+beam-proto = { path = "../beam-proto" }
+anyhow = "1.0.105"
+cpal = "0.18.2"
+crossbeam-channel = "0.5.17"
+log = "0.4.35"
+openh264 = { version = "0.9.10", optional = true }
+openh264-sys2 = { version = "0.9.10", optional = true }
+rand = "0.10.4"
+rayon = "1"
+socket2 = "0.6.5"
+
+[target.'cfg(windows)'.dependencies]
+vigem-client = { version = "0.1.4", features = ["unstable_xtarget_notification"] }
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+objc2 = "0.6.5"
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-core-media = "0.3.2"
+objc2-core-video = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-screen-capture-kit = "0.3.2"
