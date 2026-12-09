@@ -8,8 +8,12 @@
 use crate::udp::MAX_VIDEO_PAYLOAD;
 use std::collections::BTreeMap;
 
-/// Extra repair data, as a percentage of the frame's shards.
+/// Default repair data, as a percentage of the frame's shards. The host raises
+/// it when frames are still being lost (see `beam-host`), up to [`MAX_PARITY_PERCENT`].
 pub const PARITY_PERCENT: usize = 20;
+pub const MAX_PARITY_PERCENT: usize = 60;
+/// Keyframes are big and losing one is costly, so they always get at least this much.
+pub const KEYFRAME_PARITY_PERCENT: usize = 40;
 /// Every frame gets at least this many repair shards (small frames are cheap).
 pub const MIN_PARITY: usize = 2;
 
@@ -21,8 +25,9 @@ pub fn layout(len: usize) -> (usize, usize) {
     (data, shard_len)
 }
 
-pub fn parity_for(data: usize) -> usize {
-    (data * PARITY_PERCENT).div_ceil(100).max(MIN_PARITY)
+/// Repair shards for `data` data shards at `percent` overhead.
+pub fn parity_for(data: usize, percent: usize) -> usize {
+    (data * percent).div_ceil(100).max(MIN_PARITY)
 }
 
 /// Data shard `i` of `frame`, zero-padded to `shard_len`.
@@ -74,7 +79,7 @@ mod tests {
             let (data, shard_len) = layout(len);
             assert!(shard_len % 2 == 0 && shard_len <= MAX_VIDEO_PAYLOAD, "{len}: {shard_len}");
             assert!(data * shard_len >= len, "{len}");
-            assert!(parity_for(data) >= MIN_PARITY);
+            assert!(parity_for(data, PARITY_PERCENT) >= MIN_PARITY);
         }
     }
 
@@ -84,7 +89,7 @@ mod tests {
         for len in [1, 700, 2_401, 83_000] {
             let f = frame(len);
             let (data, shard_len) = layout(len);
-            let parity = parity_for(data);
+            let parity = parity_for(data, PARITY_PERCENT);
             let par = parity_shards(&f, data, parity, shard_len);
             let shards: Vec<Vec<u8>> = (0..data)
                 .map(|i| {

@@ -43,6 +43,8 @@ pub(crate) struct SessionCtl {
     gamepads: Gamepads,
     pad_seq: Mutex<[Option<u32>; MAX_GAMEPADS as usize]>,
     pads_connected: AtomicU8,
+    /// Repair data percentage; raised when the client still loses frames.
+    fec_percent: std::sync::atomic::AtomicUsize,
     control_tx: Sender<HostMsg>,
 }
 
@@ -185,6 +187,7 @@ pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr
         gamepads,
         pad_seq: Mutex::new([None; MAX_GAMEPADS as usize]),
         pads_connected: AtomicU8::new(0),
+        fec_percent: std::sync::atomic::AtomicUsize::new(fec::PARITY_PERCENT),
         control_tx,
     });
 
@@ -263,7 +266,15 @@ pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     while !ctl.stopped() {
         match read_msg::<_, ClientMsg>(&mut stream) {
-            Ok(ClientMsg::RequestKeyframe) => ctl.keyframe.store(true, Ordering::SeqCst),
+            Ok(ClientMsg::RequestKeyframe) => {
+                // The client lost a frame despite the repair data: send more of it.
+                let before = ctl.fec_percent.fetch_add(10, Ordering::SeqCst);
+                if before + 10 > fec::MAX_PARITY_PERCENT {
+                    ctl.fec_percent.store(fec::MAX_PARITY_PERCENT, Ordering::SeqCst);
+                }
+                log::debug!("keyframe requested; repair data now {}%", ctl.fec_percent.load(Ordering::SeqCst));
+                ctl.keyframe.store(true, Ordering::SeqCst);
+            }
             Ok(ClientMsg::Input(input)) => ctl.kbm.lock().unwrap().apply(input),
             Ok(ClientMsg::Ping { client_time_us }) => {
                 let _ = ctl.control_tx.send(HostMsg::Pong { client_time_us });
@@ -377,6 +388,9 @@ fn run_video(
     bitrate_kbps: u32,
 ) -> Result<()> {
     let mut encoder = VideoEncoder::new(bitrate_kbps, fps)?;
+    let session_start = Instant::now();
+    let mut last_fec_decay = Instant::now();
+    let mut seen_fec_percent = fec::PARITY_PERCENT;
     // Send frames at 6x the stream's bitrate (150 Mbps to 1 Gbps): bursts stay
     // short enough not to overflow Wi-Fi queues, yet frames go out within a few ms.
     let pace = (bitrate_kbps as f64 * 1000.0 * 6.0).clamp(150e6, 1e9) / 8.0;
@@ -447,7 +461,18 @@ fn run_video(
             force_key = false;
         }
         let elapsed = started.elapsed();
-        send_frame(&socket, dest, frame_id, frame.keyframe, frame.data, &mut packet, pace);
+        let capture_us = started.duration_since(session_start).as_micros() as u32; // wraps, by design
+        // After 10 s without losses, let the repair data drift back to the default.
+        let fec_percent = ctl.fec_percent.load(Ordering::Relaxed);
+        if fec_percent > seen_fec_percent {
+            last_fec_decay = Instant::now(); // just raised: wait a full clean stretch
+        }
+        seen_fec_percent = fec_percent;
+        if fec_percent > fec::PARITY_PERCENT && last_fec_decay.elapsed() > Duration::from_secs(10) {
+            last_fec_decay = Instant::now();
+            ctl.fec_percent.store((fec_percent - 5).max(fec::PARITY_PERCENT), Ordering::Relaxed);
+        }
+        send_frame(&socket, dest, frame_id, capture_us, frame.keyframe, frame.data, &mut packet, pace, fec_percent);
         frame_id = frame_id.wrapping_add(1);
 
         stats.frames += 1;
@@ -472,17 +497,21 @@ fn run_video(
 
 /// Sends one encoded frame as data shards followed by Reed-Solomon repair
 /// shards, paced so a large frame doesn't hit the network as one burst.
+#[allow(clippy::too_many_arguments)]
 fn send_frame(
     socket: &UdpSocket,
     dest: SocketAddr,
     frame_id: u32,
+    capture_us: u32,
     keyframe: bool,
     data: &[u8],
     packet: &mut [u8],
     pace_bytes_per_sec: f64,
+    fec_percent: usize,
 ) {
     let (shards, shard_len) = fec::layout(data.len());
-    let parity = fec::parity_for(shards);
+    let percent = if keyframe { fec_percent.max(fec::KEYFRAME_PARITY_PERCENT) } else { fec_percent };
+    let parity = fec::parity_for(shards, percent);
     if shards + parity > u16::MAX as usize {
         log::warn!("dropping oversized frame ({} bytes)", data.len());
         return;
@@ -501,7 +530,7 @@ fn send_frame(
             fec::data_shard(data, i, shard_len, &mut tail);
             &tail
         };
-        udp::write_video_header(packet, flags, frame_id, data.len() as u32, i as u16, shards as u16, parity as u16);
+        udp::write_video_header(packet, flags, frame_id, data.len() as u32, i as u16, shards as u16, parity as u16, capture_us);
         let end = udp::VIDEO_HEADER_LEN + shard_len;
         packet[udp::VIDEO_HEADER_LEN..end].copy_from_slice(payload);
         send_datagram(socket, &packet[..end], dest);

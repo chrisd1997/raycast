@@ -3,6 +3,7 @@
 mod audio;
 pub mod discovery;
 pub mod gamepad;
+mod timing;
 mod video;
 
 use audio::AudioPlayer;
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant};
 use video::{Decoder, EncodedFrame, Output, Reassembler, Shard};
 
 pub use beam_proto::{MouseButton, ReliableInput, RejectReason, Welcome};
+pub use timing::{Cause, FrameSample, FrameTiming, HISTORY as FRAME_HISTORY, HitchCounts};
 pub use video::DecodedFrame;
 
 #[derive(Debug, Clone)]
@@ -71,6 +73,10 @@ pub struct Stats {
     pub lost_frames: u64,
     /// Lost packets rebuilt from repair data (hitches avoided).
     pub repaired_packets: u64,
+    /// Hitches so far, by cause.
+    pub hitches: HitchCounts,
+    /// Recent frame-to-frame times, oldest first, for the timing graph.
+    pub frames: Vec<FrameSample>,
 }
 
 struct Inner {
@@ -83,6 +89,9 @@ struct Inner {
     udp: UdpSocket,
     tcp: TcpStream,
     decoder_broken: AtomicBool,
+    meter: Mutex<timing::HitchMeter>,
+    /// When the user last moved the mouse or pressed something (for the meter).
+    inputs: Mutex<std::collections::VecDeque<Instant>>,
     epoch: Instant,
     waker: Box<dyn Fn() + Send + Sync>,
     rumble: Box<dyn Fn(u8, u8, u8) + Send + Sync>,
@@ -202,6 +211,8 @@ impl Session {
             udp: udp.try_clone().map_err(net)?,
             tcp: tcp.try_clone().map_err(net)?,
             decoder_broken: AtomicBool::new(false),
+            meter: Mutex::new(timing::HitchMeter::new(welcome.fps)),
+            inputs: Mutex::new(std::collections::VecDeque::with_capacity(256)),
             epoch: Instant::now(),
             waker: Box::new(waker),
             rumble: Box::new(rumble),
@@ -232,7 +243,26 @@ impl Session {
     }
 
     pub fn stats(&self) -> Stats {
-        self.inner.stats.lock().unwrap().clone()
+        let mut s = self.inner.stats.lock().unwrap().clone();
+        let meter = self.inner.meter.lock().unwrap();
+        s.hitches = meter.counts;
+        s.frames = meter.samples.iter().copied().collect();
+        s
+    }
+
+    /// Call right after a picture from [`Session::take_frame`] is on screen.
+    pub fn frame_shown(&self, timing: FrameTiming) {
+        let now = Instant::now();
+        let inputs = self.inner.inputs.lock().unwrap();
+        self.inner.meter.lock().unwrap().on_shown(timing, now, |a, b| inputs.iter().any(|t| *t >= a && *t <= b));
+    }
+
+    fn note_input(&self) {
+        let mut inputs = self.inner.inputs.lock().unwrap();
+        if inputs.len() == 256 {
+            inputs.pop_front();
+        }
+        inputs.push_back(Instant::now());
     }
 
     /// Why the session ended, once it has.
@@ -241,11 +271,13 @@ impl Session {
     }
 
     pub fn send_input(&self, input: ReliableInput) {
+        self.note_input();
         let _ = self.inner.control_tx.send(ClientMsg::Input(input));
     }
 
     /// Relative mouse motion in host pixels.
     pub fn mouse_move(&self, mut dx: i32, mut dy: i32) {
+        self.note_input();
         while dx != 0 || dy != 0 {
             let sx = dx.clamp(i16::MIN as i32, i16::MAX as i32);
             let sy = dy.clamp(i16::MIN as i32, i16::MAX as i32);
@@ -324,9 +356,9 @@ fn media_loop(inner: &Inner, udp: UdpSocket, frames: Sender<EncodedFrame>, audio
                 bytes += len;
                 silent_since = Instant::now();
                 match udp::parse_host_packet(&buf[..len]) {
-                    Some(HostPacket::Video { flags, frame_id, frame_len, index, data, parity, payload }) => {
+                    Some(HostPacket::Video { flags, frame_id, frame_len, index, data, parity, capture_us, payload }) => {
                         let keyframe = flags & udp::VIDEO_FLAG_KEYFRAME != 0;
-                        let shard = Shard { frame_id, frame_len, index, data, parity, keyframe, payload };
+                        let shard = Shard { frame_id, frame_len, index, data, parity, capture_us, keyframe, payload };
                         reasm.push(shard, &mut out);
                     }
                     Some(HostPacket::Audio { pcm, .. }) => {
@@ -390,7 +422,7 @@ fn decode_loop(inner: &Inner, mut decoder: Decoder, frames: Receiver<EncodedFram
             Err(RecvTimeoutError::Disconnected) => break,
         };
         let t = Instant::now();
-        match decoder.decode(&frame.data) {
+        match decoder.decode(&frame.data, frame.timing) {
             Ok(Some(pic)) => {
                 decode_time += t.elapsed();
                 decoded += 1;

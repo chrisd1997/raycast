@@ -124,7 +124,14 @@ Each frame is sent with about 20% Reed-Solomon repair data, so packets lost on
 Wi-Fi are rebuilt without a hitch, and frames are paced onto the network rather
 than sent in one burst. If a frame still can't be rebuilt, the client skips to
 the next keyframe instead of showing corrupted video. To see how it copes, set
-`BEAM_SIMULATE_LOSS=<percent>` on the client to drop packets on purpose.
+`BEAM_SIMULATE_LOSS=<percent>` on the client to drop packets on purpose. The
+repair data grows (up to 60%) whenever a frame is still lost and shrinks again
+after a clean stretch.
+
+The stats overlay (Ctrl+Alt+Shift+S) explains hitches: frames carry the host's
+capture time, so each long gap between pictures is attributed to the network,
+an unrepairable loss, the host, or this computer, and a graph shows recent
+frame timing coloured by cause.
 
 To type-check the macOS code from Windows: `rustup target add aarch64-apple-darwin`
 then `cargo check --target aarch64-apple-darwin -p beam-app --no-default-features`.

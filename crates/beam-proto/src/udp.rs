@@ -5,7 +5,7 @@ use crate::GamepadState;
 /// Largest video payload per datagram. Keeps packets well under a 1500-byte MTU
 /// even with VPN / PPPoE overhead. Even, as Reed-Solomon shards must be.
 pub const MAX_VIDEO_PAYLOAD: usize = 1200;
-pub const VIDEO_HEADER_LEN: usize = 16;
+pub const VIDEO_HEADER_LEN: usize = 20;
 pub const AUDIO_HEADER_LEN: usize = 6;
 
 /// Big enough for any packet either side sends.
@@ -27,7 +27,9 @@ pub const VIDEO_FLAG_KEYFRAME: u8 = 1;
 pub enum HostPacket<'a> {
     /// One shard of a frame: shards `0..data` carry the frame, `data..data+parity`
     /// are Reed-Solomon repair shards (see [`crate::fec`]).
-    Video { flags: u8, frame_id: u32, frame_len: u32, index: u16, data: u16, parity: u16, payload: &'a [u8] },
+    /// `capture_us`: when the host captured the frame (µs since the session began,
+    /// wrapping), which lets the client tell host delays from network delays.
+    Video { flags: u8, frame_id: u32, frame_len: u32, index: u16, data: u16, parity: u16, capture_us: u32, payload: &'a [u8] },
     /// Interleaved signed 16-bit PCM.
     Audio { channels: u8, seq: u32, pcm: &'a [u8] },
     HelloAck { session_id: u64 },
@@ -52,7 +54,16 @@ impl ClientPacket {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn write_video_header(out: &mut [u8], flags: u8, frame_id: u32, frame_len: u32, index: u16, data: u16, parity: u16) {
+pub fn write_video_header(
+    out: &mut [u8],
+    flags: u8,
+    frame_id: u32,
+    frame_len: u32,
+    index: u16,
+    data: u16,
+    parity: u16,
+    capture_us: u32,
+) {
     out[0] = kind::VIDEO;
     out[1] = flags;
     out[2..6].copy_from_slice(&frame_id.to_le_bytes());
@@ -60,6 +71,7 @@ pub fn write_video_header(out: &mut [u8], flags: u8, frame_id: u32, frame_len: u
     out[10..12].copy_from_slice(&index.to_le_bytes());
     out[12..14].copy_from_slice(&data.to_le_bytes());
     out[14..16].copy_from_slice(&parity.to_le_bytes());
+    out[16..20].copy_from_slice(&capture_us.to_le_bytes());
 }
 
 pub fn write_audio_header(out: &mut [u8], channels: u8, seq: u32) {
@@ -84,6 +96,7 @@ pub fn parse_host_packet(buf: &[u8]) -> Option<HostPacket<'_>> {
             index: u16::from_le_bytes(buf[10..12].try_into().ok()?),
             data: u16::from_le_bytes(buf[12..14].try_into().ok()?),
             parity: u16::from_le_bytes(buf[14..16].try_into().ok()?),
+            capture_us: u32::from_le_bytes(buf[16..20].try_into().ok()?),
             payload: &buf[VIDEO_HEADER_LEN..],
         }),
         kind::AUDIO if buf.len() >= AUDIO_HEADER_LEN => Some(HostPacket::Audio {
@@ -183,11 +196,11 @@ mod tests {
     #[test]
     fn video_header_roundtrip() {
         let mut buf = vec![0u8; VIDEO_HEADER_LEN + 4];
-        write_video_header(&mut buf, VIDEO_FLAG_KEYFRAME, 99, 70_000, 3, 59, 12);
+        write_video_header(&mut buf, VIDEO_FLAG_KEYFRAME, 99, 70_000, 3, 59, 12, 123_456);
         buf[VIDEO_HEADER_LEN..].copy_from_slice(&[1, 2, 3, 4]);
         match parse_host_packet(&buf) {
-            Some(HostPacket::Video { flags, frame_id, frame_len, index, data, parity, payload }) => {
-                assert_eq!((flags, frame_id, frame_len, index, data, parity), (1, 99, 70_000, 3, 59, 12));
+            Some(HostPacket::Video { flags, frame_id, frame_len, index, data, parity, capture_us, payload }) => {
+                assert_eq!((flags, frame_id, frame_len, index, data, parity, capture_us), (1, 99, 70_000, 3, 59, 12, 123_456));
                 assert_eq!(payload, &[1u8, 2, 3, 4][..]);
             }
             other => panic!("unexpected {other:?}"),

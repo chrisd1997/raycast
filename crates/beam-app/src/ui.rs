@@ -621,7 +621,8 @@ fn streaming(ctx: &egui::Context, beam: &mut Beam) {
         } else {
             format!("Click to control  ·  {} + M for menu", hotkey_label())
         };
-        egui::Area::new(Id::new("hint")).anchor(Align2::CENTER_TOP, vec2(0.0, 14.0)).interactable(false).show(ctx, |ui| {
+        // Bottom centre: the stats panel lives top left.
+        egui::Area::new(Id::new("hint")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -18.0)).interactable(false).show(ctx, |ui| {
             overlay_frame().corner_radius(CornerRadius::same(20)).show(ui, |ui| {
                 ui.label(RichText::new(text).color(theme::TEXT).size(13.5));
             });
@@ -650,7 +651,59 @@ fn stats_lines(ui: &mut Ui, s: &beam_client::Stats) {
         s.repaired_packets,
         s.lost_frames
     );
-    ui.label(RichText::new(line).monospace().size(12.5).color(theme::TEXT));
+    ui.add(egui::Label::new(RichText::new(line).monospace().size(12.5).color(theme::TEXT)).extend());
+    let h = s.hitches;
+    let hitches = format!(
+        "hitches: network {}  ·  lost {}  ·  host {}  ·  this computer {}",
+        h.network, h.lost, h.host, h.client
+    );
+    ui.add(egui::Label::new(RichText::new(hitches).monospace().size(12.5).color(theme::TEXT)).extend());
+    ui.add_space(2.0);
+    frame_graph(ui, &s.frames);
+}
+
+fn cause_color(cause: beam_client::Cause) -> Color32 {
+    use beam_client::Cause;
+    match cause {
+        Cause::None => Color32::from_white_alpha(70),
+        Cause::Network => theme::WARN,
+        Cause::Lost => theme::BAD,
+        Cause::Host => Color32::from_rgb(178, 128, 255),
+        Cause::Client => theme::ACCENT_HOVER,
+    }
+}
+
+/// Time between pictures for the last few seconds, one bar per frame, coloured
+/// by what caused any hitch. Spikes at a steady rhythm point at Wi-Fi (on a Mac,
+/// often AWDL); scattered ones at the host or the network.
+fn frame_graph(ui: &mut Ui, samples: &[beam_client::FrameSample]) {
+    use beam_client::{Cause, FRAME_HISTORY};
+    let width = FRAME_HISTORY as f32 * 1.25;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(4), Color32::from_black_alpha(90));
+    let max_ms = 100.0;
+    let y_of = |ms: f32| rect.bottom() - ms.clamp(0.0, max_ms) / max_ms * rect.height();
+    // One frame at 60 fps.
+    p.line_segment([pos2(rect.left(), y_of(16.7)), pos2(rect.right(), y_of(16.7))], Stroke::new(1.0, Color32::from_white_alpha(40)));
+    let bar = rect.width() / FRAME_HISTORY as f32;
+    let start = FRAME_HISTORY.saturating_sub(samples.len());
+    for (i, s) in samples.iter().enumerate() {
+        let x = rect.left() + (start + i) as f32 * bar;
+        let r = egui::Rect::from_min_max(pos2(x, y_of(s.interval_ms)), pos2(x + bar.max(1.0), rect.bottom()));
+        p.rect_filled(r, CornerRadius::ZERO, cause_color(s.cause));
+    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (cause, label) in
+            [(Cause::Network, "network"), (Cause::Lost, "lost"), (Cause::Host, "host"), (Cause::Client, "this computer")]
+        {
+            let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+            ui.painter().rect_filled(r, CornerRadius::same(2), cause_color(cause));
+            ui.label(RichText::new(label).size(11.5).color(theme::TEXT_DIM));
+            ui.add_space(6.0);
+        }
+    });
 }
 
 fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats, fullscreen: bool) {

@@ -612,10 +612,12 @@ impl App {
         self.beam.monitor_size = gfx.window.current_monitor().map(|m| (m.size().width, m.size().height));
 
         let streaming = matches!(self.beam.screen, Screen::Streaming(_));
+        let mut shown = None;
         if let Screen::Streaming(stream) = &mut self.beam.screen {
             if let Some(frame) = stream.session.take_frame() {
                 gfx.upload_video(&frame);
                 stream.first_frame = true;
+                shown = Some(frame.timing);
             }
         } else if gfx.video_size().is_some() {
             gfx.clear_video();
@@ -626,6 +628,9 @@ impl App {
         state.handle_platform_output(&gfx.window, out.platform_output);
         let jobs = self.egui.tessellate(out.shapes, out.pixels_per_point);
         gfx.render(&jobs, &out.textures_delta, out.pixels_per_point, streaming);
+        if let (Some(timing), Screen::Streaming(stream)) = (shown, &self.beam.screen) {
+            stream.session.frame_shown(timing);
+        }
 
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         self.next_repaint = if delay.is_zero() {

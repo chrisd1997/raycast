@@ -6,6 +6,7 @@
 //! later P-frame would decode with corruption, so we drop them and ask the
 //! host for a keyframe instead.
 
+use crate::timing::FrameTiming;
 use beam_proto::fec;
 use beam_proto::udp::MAX_VIDEO_PAYLOAD;
 use std::collections::BTreeMap;
@@ -22,6 +23,7 @@ pub struct EncodedFrame {
     pub id: u32,
     pub keyframe: bool,
     pub data: Vec<u8>,
+    pub timing: FrameTiming,
 }
 
 /// One received video packet.
@@ -31,6 +33,7 @@ pub struct Shard<'a> {
     pub index: u16,
     pub data: u16,
     pub parity: u16,
+    pub capture_us: u32,
     pub keyframe: bool,
     pub payload: &'a [u8],
 }
@@ -48,6 +51,7 @@ struct Partial {
     data_received: u16,
     parity_received: u16,
     keyframe: bool,
+    capture_us: u32,
     first_seen: Instant,
     completed_at: Option<Instant>,
 }
@@ -91,9 +95,17 @@ impl Partial {
         }
     }
 
-    fn into_frame(mut self, id: u32) -> EncodedFrame {
+    fn into_frame(mut self, id: u32, after_loss: bool) -> EncodedFrame {
         self.buf.truncate(self.frame_len);
-        EncodedFrame { id, keyframe: self.keyframe, data: self.buf }
+        let received = self.completed_at.unwrap_or_else(Instant::now);
+        let timing = FrameTiming {
+            capture_us: self.capture_us,
+            first_packet: self.first_seen,
+            received,
+            decoded: received,
+            after_loss,
+        };
+        EncodedFrame { id, keyframe: self.keyframe, data: self.buf, timing }
     }
 }
 
@@ -126,7 +138,7 @@ impl Reassembler {
     }
 
     pub fn push(&mut self, shard: Shard<'_>, out: &mut Vec<Output>) {
-        let Shard { frame_id, frame_len, index, data, parity, keyframe, payload } = shard;
+        let Shard { frame_id, frame_len, index, data, parity, capture_us, keyframe, payload } = shard;
         let total = data as usize + parity as usize;
         let shard_len = payload.len();
         if data == 0
@@ -156,6 +168,7 @@ impl Reassembler {
             data_received: 0,
             parity_received: 0,
             keyframe,
+            capture_us,
             first_seen: now,
             completed_at: None,
         });
@@ -188,7 +201,7 @@ impl Reassembler {
                         self.frames.remove(&id);
                     }
                     let p = self.frames.remove(&key_id).unwrap();
-                    out.push(Output::Frame(p.into_frame(key_id)));
+                    out.push(Output::Frame(p.into_frame(key_id, self.broken)));
                     self.next = Some(key_id.wrapping_add(1));
                     self.broken = false;
                     continue;
@@ -200,7 +213,7 @@ impl Reassembler {
             match self.frames.get(&next) {
                 Some(p) if p.complete() => {
                     let p = self.frames.remove(&next).unwrap();
-                    out.push(Output::Frame(p.into_frame(next)));
+                    out.push(Output::Frame(p.into_frame(next, false)));
                     self.next = Some(next.wrapping_add(1));
                 }
                 _ => {
@@ -251,6 +264,8 @@ pub struct DecodedFrame {
     pub y: Vec<u8>,
     pub u: Vec<u8>,
     pub v: Vec<u8>,
+    /// How this picture made its way here; report it with `Session::frame_shown`.
+    pub timing: FrameTiming,
 }
 
 #[cfg(feature = "openh264")]
@@ -265,7 +280,7 @@ impl Decoder {
     }
 
     /// Decodes one access unit. `Ok(None)` means no picture came out yet.
-    pub fn decode(&mut self, data: &[u8]) -> anyhow::Result<Option<DecodedFrame>> {
+    pub fn decode(&mut self, data: &[u8], timing: FrameTiming) -> anyhow::Result<Option<DecodedFrame>> {
         use openh264::formats::YUVSource;
         let Some(yuv) = self.inner.decode(data)? else { return Ok(None) };
         let (w, h) = yuv.dimensions();
@@ -284,6 +299,7 @@ impl Decoder {
             y: copy(yuv.y(), sy, w, h),
             u: copy(yuv.u(), su, cw, ch),
             v: copy(yuv.v(), sv, cw, ch),
+            timing: FrameTiming { decoded: std::time::Instant::now(), ..timing },
         }))
     }
 }
@@ -296,7 +312,7 @@ impl Decoder {
     pub fn new() -> anyhow::Result<Self> {
         anyhow::bail!("this build has no video decoder (enable the `openh264` feature)")
     }
-    pub fn decode(&mut self, _data: &[u8]) -> anyhow::Result<Option<DecodedFrame>> {
+    pub fn decode(&mut self, _data: &[u8], _timing: FrameTiming) -> anyhow::Result<Option<DecodedFrame>> {
         unreachable!()
     }
 }
@@ -308,7 +324,7 @@ mod tests {
     /// Sends `frame` as the host would, skipping the shard indices in `drop`.
     fn send(r: &mut Reassembler, id: u32, key: bool, frame: &[u8], drop: &[usize], out: &mut Vec<Output>) {
         let (data, shard_len) = fec::layout(frame.len());
-        let parity = fec::parity_for(data);
+        let parity = fec::parity_for(data, fec::PARITY_PERCENT);
         let repair = fec::parity_shards(frame, data, parity, shard_len);
         let mut tmp = Vec::new();
         for i in 0..data + parity {
@@ -327,6 +343,7 @@ mod tests {
                 index: i as u16,
                 data: data as u16,
                 parity: parity as u16,
+                capture_us: id * 16_667,
                 keyframe: key,
                 payload: &payload,
             };

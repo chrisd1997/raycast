@@ -1,11 +1,11 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
-## What's new in 0.3
+## What's new in 0.4
 
-* **Far fewer hitches on Wi-Fi.** Every frame now carries about 20% repair data (forward error correction). When a few packets go missing, the frame is rebuilt on the spot instead of freezing the picture until a fresh keyframe arrives. In a test that threw away 5% of all packets, not a single frame was lost.
-* Frames are spread over a few milliseconds instead of sent as one burst, which Wi-Fi handles better, and Beam asks for larger network buffers (macOS's defaults are tiny).
-* The stats overlay (Ctrl+Alt+Shift+S, Mac: Ctrl+Option+Shift+S) shows how many packets were repaired.
-* **Update both computers:** 0.3 can't connect to 0.2. Each one updates itself with *Update now*.
+* **Repair data adapts to your Wi-Fi.** Each frame carries 20% repair data; whenever a frame is still lost, the host adds more (up to 60%, and at least 40% for keyframes), then eases back after 10 clean seconds. In a test that dropped 15% of all packets, the stream held 61 fps instead of falling to 8.
+* **Hitches are measured and explained.** The host stamps each frame with when it was captured, so the stats overlay (Ctrl+Alt+Shift+S, Mac: Ctrl+Option+Shift+S) can say what caused each hitch: **network** (frame arrived late), **lost** (couldn't be repaired), **host** (no new picture although you were using it) or **this computer** (slow to decode or show). A graph shows the time between frames over the last few seconds, coloured by cause.
+* The "click to control" hint moved to the bottom so it doesn't cover the stats.
+* **Update both computers:** 0.4 can't connect to 0.3.
 
 ## Download
 
