@@ -16,6 +16,8 @@ cargo run --release -p beam-app        # the app (binary: target/release/beam)
 cargo run --release -p beam-app --example loopback   # headless self-test
 ```
 
+Command-line options, handy for shortcuts: `beam --share`, `beam --connect 192.168.1.20 --pin 123456`, `beam --update`.
+
 ### NASM (for whoever builds Beam on x86)
 
 People who *use* Beam never need NASM: the encoder's assembly is compiled into
@@ -38,10 +40,23 @@ These refuse to build without working NASM, so a release is never silently slow:
 
 ```sh
 powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1   # Windows → dist\beam.exe
-./scripts/build-release.sh                                            # macOS   → dist/beam
+./scripts/build-release.sh                                            # macOS   → dist/Beam-macOS.zip (universal)
 ```
 
-Command-line options, handy for shortcuts: `beam --share`, `beam --connect 192.168.1.20 --pin 123456`.
+### Updates
+
+Beam checks this repository's latest GitHub release when it starts and shows an
+**Update now** card when there's a newer version. One click downloads it, swaps
+it in (`Beam.app` on macOS, `beam.exe` on Windows) and restarts Beam. Settings →
+Updates has **Check now** and an option to turn automatic checks off. From a
+terminal: `beam --update`.
+
+While the repository is private, GitHub only shows its releases to signed-in
+users, so each computer needs a read-only access token: create a
+[fine-grained token](https://github.com/settings/personal-access-tokens/new)
+with access to only this repository and **Contents: Read-only**, then paste it
+under Settings → Updates (or set `BEAM_GITHUB_TOKEN`). A public repository
+needs no token.
 
 ## Setting up each computer
 

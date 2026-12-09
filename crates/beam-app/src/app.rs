@@ -91,6 +91,7 @@ pub struct Beam {
     pub fullscreen: bool,
     pub monitor_size: Option<(u32, u32)>,
     pub actions: Vec<Action>,
+    pub updater: crate::updater::Updater,
     proxy: EventLoopProxy<UserEvent>,
     generation: u64,
 }
@@ -114,13 +115,44 @@ impl Beam {
             fullscreen: false,
             monitor_size: None,
             actions: Vec::new(),
+            updater: crate::updater::Updater::new({
+                let p = proxy.clone();
+                move || {
+                    let _ = p.send_event(UserEvent::Wake);
+                }
+            }),
             proxy,
             generation: 0,
         };
         if beam.settings.share_on_start {
             beam.start_or_stop_host(true);
         }
+        if beam.settings.check_updates {
+            beam.updater.check(beam.update_token(), Duration::from_secs(3));
+        }
         beam
+    }
+
+    /// Token for reading releases: `BEAM_GITHUB_TOKEN`, else the one in Settings.
+    pub fn update_token(&self) -> String {
+        std::env::var("BEAM_GITHUB_TOKEN").unwrap_or_else(|_| self.settings.github_token.trim().to_string())
+    }
+
+    pub fn check_for_updates(&self) {
+        self.updater.check(self.update_token(), Duration::ZERO);
+    }
+
+    pub fn install_update(&self, release: crate::updater::Release) {
+        self.updater.install(release, self.update_token());
+    }
+
+    /// Re-checks every few hours while the app stays open.
+    pub fn maybe_recheck_updates(&self) {
+        use crate::updater::State;
+        let stale = self.updater.last_check().is_none_or(|t| t.elapsed() > Duration::from_secs(6 * 3600));
+        if self.settings.check_updates && stale && matches!(self.updater.state(), State::Idle | State::UpToDate | State::Failed { release: None, .. }) {
+            self.updater.check(self.update_token(), Duration::ZERO);
+        }
     }
 
     pub fn notify(&mut self, kind: BannerKind, text: impl Into<String>) {
@@ -357,6 +389,9 @@ impl App {
             }
         });
         let mut beam = Beam::new(proxy);
+        if args.updated {
+            beam.notify(BannerKind::Info, format!("Beam was updated to {}.", crate::updater::CURRENT_VERSION));
+        }
         if args.share && beam.host.is_none() {
             beam.start_or_stop_host(true);
         }
@@ -666,6 +701,14 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // An update finished installing: shut down cleanly and start the new version.
+        if let Some(path) = self.beam.updater.take_installed() {
+            self.beam.disconnect();
+            drop(self.beam.host.take()); // free the network ports before the new copy starts
+            crate::updater::relaunch(&path);
+            event_loop.exit();
+            return;
+        }
         // Send mouse motion once per batch of OS events rather than per event.
         if let Some(s) = self.beam.stream_mut() {
             let (dx, dy) = (s.mouse.0.trunc(), s.mouse.1.trunc());

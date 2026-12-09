@@ -67,6 +67,10 @@ pub struct Settings {
     pub audio: bool,
     pub low_latency: bool,
     pub show_stats: bool,
+    /// Look for a new version on start.
+    pub check_updates: bool,
+    /// GitHub token for reading releases while the repository is private.
+    pub github_token: String,
     pub known_hosts: Vec<KnownHost>,
     /// Bumped when defaults change in a way existing installs should pick up.
     /// Missing in older files, so it must read as 0, not the current version.
@@ -91,6 +95,8 @@ impl Default for Settings {
             audio: true,
             low_latency: false,
             show_stats: false,
+            check_updates: true,
+            github_token: String::new(),
             known_hosts: Vec::new(),
             defaults_version: DEFAULTS_VERSION,
         }

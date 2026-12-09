@@ -42,22 +42,30 @@ fn home(ctx: &egui::Context, beam: &mut Beam) {
     if beam.dialog.is_none() && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Comma)) {
         beam.dialog = Some(Dialog::Settings);
     }
+    beam.maybe_recheck_updates();
     // Keep host status, the controller list and discovery fresh.
     ctx.request_repaint_after(Duration::from_millis(if beam.host.is_some() { 500 } else { 1000 }));
     egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ctx, |ui| {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            // Centered column. (Margins are i8 in egui, too small for wide windows.)
+            let pad = 32.0;
             let avail = ui.available_width();
-            let width = avail.min(CONTENT_WIDTH + 64.0);
-            let side = ((avail - width) / 2.0).max(0.0) + 32.0;
-            Frame::new().inner_margin(Margin { left: side as i8, right: side as i8, top: 0, bottom: 28 }).show(ui, |ui| {
-                ui.set_max_width(width - 64.0);
-                top_bar(ui, beam);
-                ui.add_space(6.0);
-                share_card(ui, beam);
-                ui.add_space(30.0);
-                hosts_section(ui, beam);
-                ui.add_space(30.0);
-                controllers_section(ui, beam);
+            let width = (avail - 2.0 * pad).clamp(200.0, CONTENT_WIDTH);
+            let side = ((avail - width) / 2.0).max(pad);
+            ui.horizontal_top(|ui| {
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    top_bar(ui, beam);
+                    update_card(ui, beam);
+                    ui.add_space(6.0);
+                    share_card(ui, beam);
+                    ui.add_space(30.0);
+                    hosts_section(ui, beam);
+                    ui.add_space(30.0);
+                    controllers_section(ui, beam);
+                    ui.add_space(28.0);
+                });
             });
         });
     });
@@ -339,6 +347,7 @@ fn host_card(ui: &mut Ui, entry: &HostEntry, width: f32) -> bool {
         let color = if hovered { theme::ACCENT_HOVER } else { theme::ACCENT };
         ui.label(RichText::new(label).family(theme::bold()).size(13.5).color(color));
     });
+    theme::focus_ring(ui, &response, theme::RADIUS);
     response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
@@ -371,6 +380,72 @@ fn controllers_section(ui: &mut Ui, beam: &Beam) {
         hotkey_label(),
         hotkey_label()
     )));
+    ui.label(theme::faint(format!("Beam {}", crate::updater::CURRENT_VERSION)));
+}
+
+/// "A new version is available" card, with download progress once started.
+fn update_card(ui: &mut Ui, beam: &mut Beam) {
+    use crate::updater::State;
+    let state = beam.updater.state();
+    let (release, error) = match &state {
+        State::Available(r) | State::Installing(r) => (r.clone(), None),
+        State::Downloading { release, .. } => (release.clone(), None),
+        State::Failed { message, release: Some(r) } => (r.clone(), Some(message.clone())),
+        _ => return,
+    };
+    let mut install = false;
+    Frame::new()
+        .fill(theme::SURFACE)
+        .stroke(Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.55)))
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::same(18))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                theme::icon_tile(ui, "⬇", theme::ACCENT, 42.0);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.add_space(2.0);
+                    ui.label(theme::strong(format!("Beam {} is available", release.version)).size(16.0));
+                    ui.label(theme::dim(format!("You have {}. Beam restarts to finish updating.", crate::updater::CURRENT_VERSION)));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &state {
+                    State::Downloading { done, total, .. } => {
+                        let frac = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+                        ui.add(egui::ProgressBar::new(frac).desired_width(200.0).text(format!("Downloading {:.0}%", frac * 100.0)));
+                        ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    }
+                    State::Installing(_) => {
+                        ui.label(theme::dim("Installing…"));
+                        ui.add(egui::Spinner::new().size(16.0).color(theme::ACCENT));
+                    }
+                    _ if release.installable() => {
+                        let label = if error.is_some() { "Try again" } else { "Update now" };
+                        if theme::button(ui, ButtonKind::Primary, label).clicked() {
+                            install = true;
+                        }
+                    }
+                    _ => {
+                        ui.hyperlink_to("Download from GitHub", &release.page);
+                    }
+                });
+            });
+            if let Some(e) = &error {
+                ui.add_space(8.0);
+                ui.label(RichText::new(format!("Update failed: {e}")).color(theme::BAD).size(13.0));
+            }
+            if !release.notes.is_empty() {
+                ui.add_space(4.0);
+                egui::CollapsingHeader::new(theme::dim("What's new")).id_salt("update-notes").show(ui, |ui| {
+                    ui.label(RichText::new(&release.notes).color(theme::TEXT_DIM).size(13.5));
+                    ui.hyperlink_to("Release page", &release.page);
+                });
+            }
+        });
+    ui.add_space(14.0);
+    if install {
+        beam.install_update(release);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -764,6 +839,42 @@ fn settings_body(ui: &mut Ui, beam: &mut Beam, keep: &mut bool) {
     let s = &mut beam.settings;
     setting_row(ui, "Performance stats", "Overlay with frame rate, bitrate and latency", |ui| {
         theme::toggle(ui, &mut s.show_stats);
+    });
+
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(theme::faint("UPDATES"));
+    ui.add_space(4.0);
+    use crate::updater::State;
+    let status = match beam.updater.state() {
+        State::Idle => format!("Beam {}", crate::updater::CURRENT_VERSION),
+        State::Checking => "Checking…".to_string(),
+        State::UpToDate => format!("Beam {} is up to date", crate::updater::CURRENT_VERSION),
+        State::Available(r) => format!("Beam {} is available: see the home screen", r.version),
+        State::Downloading { .. } | State::Installing(_) | State::Installed { .. } => "Updating…".to_string(),
+        State::Failed { message, .. } => message,
+    };
+    let mut check = false;
+    setting_row(ui, "Version", &status, |ui| {
+        if theme::button(ui, ButtonKind::Secondary, "Check now").clicked() {
+            check = true;
+        }
+    });
+    if check {
+        beam.check_for_updates();
+    }
+    let s = &mut beam.settings;
+    setting_row(ui, "Check automatically", "When Beam starts", |ui| {
+        theme::toggle(ui, &mut s.check_updates);
+    });
+    setting_row(ui, "GitHub access token", "Only needed while Beam's repository is private", |ui| {
+        ui.add(
+            TextEdit::singleline(&mut s.github_token)
+                .password(true)
+                .hint_text("github_pat_…")
+                .desired_width(220.0)
+                .margin(Margin::symmetric(10, 7)),
+        );
     });
 }
 

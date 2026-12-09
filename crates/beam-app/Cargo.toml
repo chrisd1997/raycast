@@ -35,3 +35,7 @@ gethostname = "1.1.0"
 rand = "0.10.4"
 serde = { version = "1.0.230", features = ["derive"] }
 ttf-parser = "0.25"
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default", "json"] }
+
+[target."cfg(windows)".dependencies]
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

@@ -49,6 +49,9 @@ pub fn install(ctx: &egui::Context) {
             (title(), FontId::new(30.0, bold())),
         ]
         .into();
+        // App-style UI: text isn't selectable, so labels never swallow clicks
+        // meant for the card or row underneath them.
+        style.interaction.selectable_labels = false;
         let s = &mut style.spacing;
         s.item_spacing = vec2(8.0, 8.0);
         s.button_padding = vec2(14.0, 7.0);
@@ -160,6 +163,18 @@ fn find_face(bytes: &[u8], subfamilies: &[&str]) -> Option<u32> {
 // Widgets
 // ---------------------------------------------------------------------------
 
+/// Outline for the control that has keyboard focus (Tab / Shift+Tab, then Enter or Space).
+pub fn focus_ring(ui: &Ui, response: &Response, radius: u8) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.expand(2.5),
+            CornerRadius::same(radius.saturating_add(3)),
+            Stroke::new(2.0, ACCENT_HOVER),
+            StrokeKind::Outside,
+        );
+    }
+}
+
 pub fn card() -> Frame {
     Frame::new()
         .fill(SURFACE)
@@ -184,6 +199,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     let r = 10.0;
     let x = egui::lerp((rect.left() + 3.0 + r)..=(rect.right() - 3.0 - r), t);
     painter.circle_filled(pos2(x, rect.center().y), r, Color32::WHITE);
+    focus_ring(ui, &response, 13);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -234,6 +250,7 @@ pub fn button_sized(ui: &mut Ui, kind: ButtonKind, label: &str, min_width: f32) 
     let painter = ui.painter();
     painter.rect(rect, CornerRadius::same(10), fill, stroke, StrokeKind::Inside);
     painter.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, text);
+    focus_ring(ui, &response, 10);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -267,6 +284,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
                     ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
                     let color = if selected { Color32::WHITE } else { TEXT_DIM };
                     ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, color);
+                    focus_ring(ui, &resp, 8);
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !selected {
                         *value = *opt;
                         changed = true;
