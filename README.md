@@ -105,6 +105,14 @@ that size and frame rate: about 25 Mbps for 1080p60, 40 Mbps for 1440p60, up to
 more frames so detail lost during motion sharpens back up. You can pick a fixed
 resolution or bitrate in Settings, e.g. on a slow Wi-Fi network.
 
+**Decoding.** A Mac decodes the stream in hardware with VideoToolbox (Apple's
+media engine, a millisecond or two per frame); Windows decodes with OpenH264 on
+the CPU. If hardware decoding fails, Beam switches to software for the rest of
+the session; `BEAM_SOFTWARE_DECODE=1` forces software, for comparison. The stats
+overlay shows which is in use. The host sends frames from their own thread, so
+pacing one frame out doesn't delay encoding the next, and its log gives the
+time per frame spent reading the screen and encoding.
+
 Measure the encoder: `cargo test --release -p beam-host quality_sweep -- --ignored --nocapture`
 prints speed and picture quality (PSNR) on game-like content.
 
@@ -120,7 +128,7 @@ case (it would loop back), and so is sound (endless echo).
 ```
  host                                                        client
  ─────────────────────────────────────────                   ───────────────────────────────────────
- DXGI Desktop Duplication / ScreenCaptureKit                 UDP receive → reassemble → OpenH264 decode
+ DXGI Desktop Duplication / ScreenCaptureKit                 UDP receive → reassemble → decode (VideoToolbox / OpenH264)
    → BGRA→I420 (+scaling, parallel)                            → wgpu (YUV→RGB shader) + egui UI
    → OpenH264 (multi-slice, multi-thread)  ── UDP 47900 ──▶
  WASAPI / Core Audio loopback → PCM        ── UDP 47900 ──▶  jitter buffer → resample → cpal
@@ -172,6 +180,6 @@ then `cargo check --target aarch64-apple-darwin -p beam-app --no-default-feature
 
 ## Not done yet
 
-* **Hardware encoding/decoding** (NVENC, AMF, Quick Sync, VideoToolbox, D3D11VA). This is the biggest latency and CPU win; the encoder sits behind one type so backends can slot in.
+* **Hardware encoding** on the host (NVENC, AMF, Quick Sync, or Media Foundation for all three), and hardware decoding on Windows clients (D3D11VA). Software encoding reads, converts and encodes each frame on the CPU: about 10 ms at 1440p, so 1440p at 120 fps isn't reachable while a game also needs the CPU. The encoder sits behind one type so backends can slot in. Mac clients already decode in hardware.
 * **Encryption.** Traffic is not encrypted and the PIN is sent in clear, so use Beam only on networks you trust. Pairing keys + encrypted transport (e.g. QUIC/TLS) are planned.
 * Multi-monitor selection, HDR, absolute mouse mode, "⌘ as Ctrl" for Mac→PC, signed installers/app bundle.

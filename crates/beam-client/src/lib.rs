@@ -5,6 +5,8 @@ pub mod discovery;
 pub mod gamepad;
 mod timing;
 mod video;
+#[cfg(target_os = "macos")]
+mod vt;
 
 use audio::AudioPlayer;
 use beam_proto::udp::{self, ClientPacket, HostPacket};
@@ -23,7 +25,7 @@ use video::{Decoder, EncodedFrame, Output, Reassembler, Shard};
 
 pub use beam_proto::{MouseButton, ReliableInput, RejectReason, Welcome};
 pub use timing::{Cause, FrameSample, FrameTiming, HISTORY as FRAME_HISTORY, HitchCounts};
-pub use video::DecodedFrame;
+pub use video::{Chroma, DecodedFrame};
 
 #[derive(Debug, Clone)]
 pub struct ConnectOptions {
@@ -67,6 +69,8 @@ pub struct Stats {
     /// Worst round trip of the last few pings: spikes point at Wi-Fi trouble.
     pub rtt_peak_ms: f32,
     pub decode_ms: f32,
+    /// "hardware" or "software", once the first picture is decoded.
+    pub decoder: &'static str,
     /// Longest wait between two pictures in the last second: shows hitches.
     pub max_frame_gap_ms: f32,
     /// Frames that couldn't be rebuilt, each costing a short freeze.
@@ -451,6 +455,7 @@ fn decode_loop(inner: &Inner, mut decoder: Decoder, frames: Receiver<EncodedFram
             let mut s = inner.stats.lock().unwrap();
             s.fps = decoded as f32 / window.elapsed().as_secs_f32();
             s.decode_ms = decode_time.as_secs_f32() * 1000.0 / decoded.max(1) as f32;
+            s.decoder = decoder.kind();
             s.max_frame_gap_ms = max_gap.as_secs_f32() * 1000.0;
             decoded = 0;
             decode_time = Duration::ZERO;

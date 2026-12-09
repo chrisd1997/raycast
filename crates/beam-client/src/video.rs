@@ -257,32 +257,104 @@ impl Reassembler {
     }
 }
 
-/// A decoded picture in I420 with tightly packed planes.
+/// A decoded picture with tightly packed planes (no row padding).
 pub struct DecodedFrame {
     pub width: u32,
     pub height: u32,
     pub y: Vec<u8>,
-    pub u: Vec<u8>,
-    pub v: Vec<u8>,
+    pub chroma: Chroma,
     /// How this picture made its way here; report it with `Session::frame_shown`.
     pub timing: FrameTiming,
 }
 
-#[cfg(feature = "openh264")]
-pub struct Decoder {
-    inner: openh264::decoder::Decoder,
+/// The colour planes, at half the size of the picture each way.
+pub enum Chroma {
+    /// Separate U and V planes (I420), as software decoding gives them.
+    Planar { u: Vec<u8>, v: Vec<u8> },
+    /// U and V interleaved in one plane (NV12), as hardware decoding gives them.
+    Interleaved(Vec<u8>),
 }
 
-#[cfg(feature = "openh264")]
+/// Decodes H.264: in hardware where the system offers it (VideoToolbox on a
+/// Mac), otherwise with OpenH264. Hardware decoding that keeps failing falls
+/// back to software for the rest of the session.
+pub struct Decoder {
+    #[cfg(target_os = "macos")]
+    hardware: Option<crate::vt::VtDecoder>,
+    /// Hardware errors in a row; a few mean it isn't going to work.
+    #[cfg(target_os = "macos")]
+    hardware_errors: u32,
+    #[cfg(feature = "openh264")]
+    software: Option<openh264::decoder::Decoder>,
+    announced: bool,
+}
+
 impl Decoder {
     pub fn new() -> anyhow::Result<Self> {
-        Ok(Decoder { inner: openh264::decoder::Decoder::new()? })
+        Ok(Decoder {
+            // BEAM_SOFTWARE_DECODE=1 compares against software decoding.
+            #[cfg(target_os = "macos")]
+            hardware: std::env::var_os("BEAM_SOFTWARE_DECODE").is_none().then(crate::vt::VtDecoder::new),
+            #[cfg(target_os = "macos")]
+            hardware_errors: 0,
+            #[cfg(feature = "openh264")]
+            software: None,
+            announced: false,
+        })
     }
 
-    /// Decodes one access unit. `Ok(None)` means no picture came out yet.
+    /// "hardware" or "software": what decoded the last picture.
+    pub fn kind(&self) -> &'static str {
+        #[cfg(target_os = "macos")]
+        if self.hardware.is_some() {
+            return "hardware";
+        }
+        "software"
+    }
+
+    /// Decodes one access unit. `Ok(None)` means no picture came out yet. An error
+    /// means the stream must restart from a keyframe.
     pub fn decode(&mut self, data: &[u8], timing: FrameTiming) -> anyhow::Result<Option<DecodedFrame>> {
+        #[cfg(target_os = "macos")]
+        if let Some(hw) = self.hardware.as_mut() {
+            use crate::vt::VtError;
+            match hw.decode(data, timing) {
+                Ok(picture) => {
+                    self.hardware_errors = 0;
+                    if picture.is_some() && !self.announced {
+                        self.announced = true;
+                        log::info!("decoding video in hardware (VideoToolbox)");
+                    }
+                    return Ok(picture);
+                }
+                Err(VtError::NeedKeyframe) => anyhow::bail!("waiting for a keyframe"),
+                Err(VtError::Failed(e)) => {
+                    self.hardware_errors += 1;
+                    if self.hardware_errors < 3 {
+                        anyhow::bail!("hardware decoding: {e}");
+                    }
+                    log::warn!("hardware decoding keeps failing ({e}); decoding in software from the next keyframe");
+                    self.hardware = None;
+                    self.announced = false;
+                    anyhow::bail!("switching to software decoding");
+                }
+            }
+        }
+        self.decode_software(data, timing)
+    }
+
+    #[cfg(feature = "openh264")]
+    fn decode_software(&mut self, data: &[u8], timing: FrameTiming) -> anyhow::Result<Option<DecodedFrame>> {
         use openh264::formats::YUVSource;
-        let Some(yuv) = self.inner.decode(data)? else { return Ok(None) };
+        let software = match self.software.as_mut() {
+            Some(d) => d,
+            None => self.software.insert(openh264::decoder::Decoder::new()?),
+        };
+        let Some(yuv) = software.decode(data)? else { return Ok(None) };
+        if !self.announced {
+            self.announced = true;
+            log::info!("decoding video in software (OpenH264)");
+        }
         let (w, h) = yuv.dimensions();
         let (sy, su, sv) = yuv.strides();
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
@@ -297,24 +369,42 @@ impl Decoder {
             width: w as u32,
             height: h as u32,
             y: copy(yuv.y(), sy, w, h),
-            u: copy(yuv.u(), su, cw, ch),
-            v: copy(yuv.v(), sv, cw, ch),
+            chroma: Chroma::Planar { u: copy(yuv.u(), su, cw, ch), v: copy(yuv.v(), sv, cw, ch) },
             timing: FrameTiming { decoded: std::time::Instant::now(), ..timing },
         }))
     }
+
+    #[cfg(not(feature = "openh264"))]
+    fn decode_software(&mut self, _data: &[u8], _timing: FrameTiming) -> anyhow::Result<Option<DecodedFrame>> {
+        anyhow::bail!("this build has no software video decoder")
+    }
 }
 
-#[cfg(not(feature = "openh264"))]
-pub struct Decoder;
-
-#[cfg(not(feature = "openh264"))]
-impl Decoder {
-    pub fn new() -> anyhow::Result<Self> {
-        anyhow::bail!("this build has no video decoder (enable the `openh264` feature)")
+/// The NAL units of an Annex B stream, without their start codes.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn nal_units(data: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
     }
-    pub fn decode(&mut self, _data: &[u8], _timing: FrameTiming) -> anyhow::Result<Option<DecodedFrame>> {
-        unreachable!()
+    let mut out = Vec::with_capacity(starts.len());
+    for (k, &s) in starts.iter().enumerate() {
+        let mut end = starts.get(k + 1).map_or(data.len(), |&next| next - 3);
+        // Zero bytes before the next start code belong to it (4-byte start codes).
+        while end > s && data[end - 1] == 0 {
+            end -= 1;
+        }
+        if end > s {
+            out.push(&data[s..end]);
+        }
     }
+    out
 }
 
 #[cfg(test)]
@@ -401,5 +491,14 @@ mod tests {
         assert_eq!(frames(&mut out).iter().map(|f| f.0).collect::<Vec<_>>(), vec![4]);
         send(&mut r, 5, false, &[5; 100], &[], &mut out);
         assert_eq!(frames(&mut out).iter().map(|f| f.0).collect::<Vec<_>>(), vec![5]);
+    }
+
+    #[test]
+    fn splits_annex_b_into_nal_units() {
+        let stream = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 4, 0, 5, 0, 0, 1, 0x41, 6];
+        let nals = nal_units(&stream);
+        assert_eq!(nals, vec![&[0x67u8, 1, 2][..], &[0x68, 3], &[0x65, 4, 0, 5], &[0x41, 6]]);
+        assert!(nal_units(&[0, 0, 1]).is_empty());
+        assert!(nal_units(&[1, 2, 3]).is_empty());
     }
 }

@@ -592,13 +592,17 @@ impl App {
         }
         let l = &s.log;
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let st = s.session.stats();
         log::info!(
-            "last 5 s: {} mouse events ({} moves sent), {} keys, {} clicks, {} frames shown; slowest draw {:.0} ms ({:.0} ms waiting for the screen); captured {}, full screen {}, focused {}",
+            "last 5 s: {} mouse events ({} moves sent), {} keys, {} clicks, {} frames shown (last second: {:.0} decoded, {:.1} ms each in {}); slowest draw {:.0} ms ({:.0} ms waiting for the screen); captured {}, full screen {}, focused {}",
             l.mouse_events,
             l.mouse_sent,
             l.keys,
             l.clicks,
             l.frames,
+            st.fps,
+            st.decode_ms,
+            st.decoder,
             ms(l.slowest_draw),
             ms(l.slowest_acquire),
             s.captured,

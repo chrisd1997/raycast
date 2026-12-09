@@ -411,6 +411,16 @@ fn run_video(
     // short enough not to overflow Wi-Fi queues, yet frames go out within a few ms.
     let pace = (bitrate_kbps as f64 * 1000.0 * 6.0).clamp(150e6, 1e9) / 8.0;
     let socket = shared.media.try_clone()?;
+    // Frames go out on their own thread: pacing one takes a few ms (a keyframe
+    // more), which would otherwise come out of the next frame's encoding time.
+    // Two frames of room; if the network is slower than that, encoding waits.
+    let (outgoing, to_send) = crossbeam_channel::bounded::<Outgoing>(2);
+    std::thread::Builder::new().name("beam-send".into()).spawn(move || {
+        let mut packet = vec![0u8; udp::VIDEO_HEADER_LEN + udp::MAX_VIDEO_PAYLOAD];
+        for o in to_send {
+            send_frame(&socket, o.dest, o.frame_id, o.capture_us, o.keyframe, &o.data, &mut packet, pace, o.fec_percent);
+        }
+    })?;
     let interval = Duration::from_secs_f64(1.0 / fps as f64);
     let slack = Duration::from_micros(500);
     let mut picture = I420::new(2, 2);
@@ -418,7 +428,6 @@ fn run_video(
     let mut dirty = false;
     let mut force_key = true;
     let mut frame_id: u32 = 0;
-    let mut packet = vec![0u8; udp::VIDEO_HEADER_LEN + udp::MAX_VIDEO_PAYLOAD];
     let mut stats = Stats::new();
     let mut capture_failing_since: Option<Instant> = None;
     // After the picture stops changing, keep re-encoding it for a few frames:
@@ -434,19 +443,25 @@ fn run_video(
     // A summary in the log every few seconds, to see where input goes missing.
     let mut summary_at = Instant::now();
     let mut frames_sent: u32 = 0;
+    // Time per frame spent reading the screen (and converting it) and encoding it.
+    let (mut reading, mut encoding) = (Duration::ZERO, Duration::ZERO);
 
     while !ctl.stopped() {
         if summary_at.elapsed() >= Duration::from_secs(5) {
             let blocked = crate::input::take_blocked();
             let blocked = if blocked > 0 { format!(" ({blocked} refused by the system)") } else { String::new() };
+            let per_frame = |d: Duration| d.as_secs_f64() * 1000.0 / frames_sent.max(1) as f64;
             log::info!(
-                "last 5 s: received {} mouse moves, {} keys/clicks, {} controller updates{blocked}; sent {frames_sent} frames",
+                "last 5 s: received {} mouse moves, {} keys/clicks, {} controller updates{blocked}; sent {frames_sent} frames (per frame: reading the screen {:.1} ms, encoding {:.1} ms)",
                 ctl.got_mouse.swap(0, Ordering::Relaxed),
                 ctl.got_keys.swap(0, Ordering::Relaxed),
                 ctl.got_pads.swap(0, Ordering::Relaxed),
+                per_frame(reading),
+                per_frame(encoding),
             );
             summary_at = Instant::now();
             frames_sent = 0;
+            (reading, encoding) = (Duration::ZERO, Duration::ZERO);
         }
         let since = last_encode.map_or(interval, |t| t.elapsed());
         let busy = dirty || refresh_left > 0;
@@ -489,6 +504,7 @@ fn run_video(
         if dirty || picture.width != w as usize || picture.height != h as usize {
             picture.ensure_size(w as usize, h as usize);
             cap.read(&mut picture)?;
+            reading += started.elapsed();
             dirty = false;
         } else {
             // Refresh pass: same picture again.
@@ -496,7 +512,9 @@ fn run_video(
         }
         last_encode = Some(started);
 
+        let encode_started = Instant::now();
         let Some(frame) = encoder.encode(&picture, force_key)? else { continue };
+        encoding += encode_started.elapsed();
         if frame.keyframe {
             force_key = false;
         }
@@ -512,7 +530,10 @@ fn run_video(
             last_fec_decay = Instant::now();
             ctl.fec_percent.store((fec_percent - 5).max(fec::PARITY_PERCENT), Ordering::Relaxed);
         }
-        send_frame(&socket, dest, frame_id, capture_us, frame.keyframe, frame.data, &mut packet, pace, fec_percent);
+        let o = Outgoing { dest, frame_id, capture_us, keyframe: frame.keyframe, data: frame.data.to_vec(), fec_percent };
+        if outgoing.send(o).is_err() {
+            break;
+        }
         frame_id = frame_id.wrapping_add(1);
         frames_sent += 1;
 
@@ -534,6 +555,16 @@ fn run_video(
         }
     }
     Ok(())
+}
+
+/// An encoded frame on its way to the sending thread.
+struct Outgoing {
+    dest: SocketAddr,
+    frame_id: u32,
+    capture_us: u32,
+    keyframe: bool,
+    data: Vec<u8>,
+    fec_percent: usize,
 }
 
 /// Sends one encoded frame as data shards followed by Reed-Solomon repair

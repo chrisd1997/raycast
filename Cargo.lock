@@ -241,7 +241,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "beam-app"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "anyhow",
  "beam-client",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "beam-client"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "anyhow",
  "beam-proto",
@@ -281,13 +281,17 @@ dependencies = [
  "if-addrs",
  "log",
  "nusb",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-video-toolbox",
  "openh264",
  "socket2",
 ]
 
 [[package]]
 name = "beam-host"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "anyhow",
  "beam-proto",
@@ -314,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "beam-proto"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "libc",
  "log",
@@ -2527,6 +2531,23 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-video-toolbox"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05bf9a3c14831a7d9641b0d81d87dd913ee238a012b2fde27db5a84b56f5df3e"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 //! GPU setup and drawing: the video picture (YUV → RGB in a shader) and egui on top.
 
 use anyhow::{Context, Result};
-use beam_client::DecodedFrame;
+use beam_client::{Chroma, DecodedFrame};
 use egui_wgpu::wgpu;
 use egui_winit::winit::window::Window;
 use std::sync::Arc;
@@ -196,14 +196,18 @@ impl Gfx {
 
 struct Planes {
     size: (u32, u32),
+    /// NV12 (one interleaved colour plane) rather than I420 (two).
+    nv12: bool,
     y: wgpu::Texture,
     u: wgpu::Texture,
-    v: wgpu::Texture,
+    /// I420 only.
+    v: Option<wgpu::Texture>,
     bind: wgpu::BindGroup,
 }
 
 struct VideoRenderer {
-    pipeline: wgpu::RenderPipeline,
+    i420: wgpu::RenderPipeline,
+    nv12: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     planes: Option<Planes>,
@@ -231,13 +235,27 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
 @group(0) @binding(3) var samp: sampler;
 
 // BT.709, limited range — matches the host's encoder.
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let y = (textureSample(tex_y, samp, in.uv).r - 16.0 / 255.0) * (255.0 / 219.0);
-    let u = (textureSample(tex_u, samp, in.uv).r - 128.0 / 255.0) * (255.0 / 224.0);
-    let v = (textureSample(tex_v, samp, in.uv).r - 128.0 / 255.0) * (255.0 / 224.0);
+fn to_rgb(y_raw: f32, u_raw: f32, v_raw: f32) -> vec4<f32> {
+    let y = (y_raw - 16.0 / 255.0) * (255.0 / 219.0);
+    let u = (u_raw - 128.0 / 255.0) * (255.0 / 224.0);
+    let v = (v_raw - 128.0 / 255.0) * (255.0 / 224.0);
     let rgb = vec3(y + 1.5748 * v, y - 0.1873 * u - 0.4681 * v, y + 1.8556 * u);
     return vec4(clamp(rgb, vec3(0.0), vec3(1.0)), 1.0);
+}
+
+// I420: U and V in their own planes (software decoding).
+@fragment
+fn fs_i420(in: VsOut) -> @location(0) vec4<f32> {
+    let y = textureSample(tex_y, samp, in.uv).r;
+    return to_rgb(y, textureSample(tex_u, samp, in.uv).r, textureSample(tex_v, samp, in.uv).r);
+}
+
+// NV12: U and V interleaved in one two-channel plane (hardware decoding).
+@fragment
+fn fs_nv12(in: VsOut) -> @location(0) vec4<f32> {
+    let y = textureSample(tex_y, samp, in.uv).r;
+    let c = textureSample(tex_u, samp, in.uv).rg;
+    return to_rgb(y, c.r, c.g);
 }
 "#;
 
@@ -276,72 +294,84 @@ impl VideoRenderer {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("video"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview: None,
-            cache: None,
-        });
+        let pipeline = |fragment: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(fragment),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let (i420, nv12) = (pipeline("fs_i420"), pipeline("fs_nv12"));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("video"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        VideoRenderer { pipeline, layout, sampler, planes: None }
+        VideoRenderer { i420, nv12, layout, sampler, planes: None }
     }
 
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, f: &DecodedFrame) {
         let size = (f.width, f.height);
         let (cw, ch) = (f.width.div_ceil(2), f.height.div_ceil(2));
-        if self.planes.as_ref().is_none_or(|p| p.size != size) {
-            let make = |w: u32, h: u32, label: &str| {
+        let nv12 = matches!(f.chroma, Chroma::Interleaved(_));
+        if self.planes.as_ref().is_none_or(|p| p.size != size || p.nv12 != nv12) {
+            let make = |w: u32, h: u32, format: wgpu::TextureFormat, label: &str| {
                 device.create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
                     size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::R8Unorm,
+                    format,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 })
             };
-            let (y, u, v) = (make(f.width, f.height, "y"), make(cw, ch, "u"), make(cw, ch, "v"));
-            let views = [&y, &u, &v].map(|t| t.create_view(&Default::default()));
+            let y = make(f.width, f.height, wgpu::TextureFormat::R8Unorm, "y");
+            let (u, v) = if nv12 {
+                (make(cw, ch, wgpu::TextureFormat::Rg8Unorm, "uv"), None)
+            } else {
+                (make(cw, ch, wgpu::TextureFormat::R8Unorm, "u"), Some(make(cw, ch, wgpu::TextureFormat::R8Unorm, "v")))
+            };
+            let y_view = y.create_view(&Default::default());
+            let u_view = u.create_view(&Default::default());
+            // NV12 binds its colour plane twice; the shader reads only the first.
+            let v_view = v.as_ref().unwrap_or(&u).create_view(&Default::default());
             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("video"),
                 layout: &self.layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&views[0]) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&views[1]) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&views[2]) },
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&y_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&u_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&v_view) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 ],
             });
-            self.planes = Some(Planes { size, y, u, v, bind });
+            self.planes = Some(Planes { size, nv12, y, u, v, bind });
         }
         let p = self.planes.as_ref().unwrap();
-        let write = |tex: &wgpu::Texture, data: &[u8], w: u32, h: u32| {
+        let write = |tex: &wgpu::Texture, data: &[u8], row_bytes: u32, w: u32, h: u32| {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: tex,
@@ -350,13 +380,19 @@ impl VideoRenderer {
                     aspect: wgpu::TextureAspect::All,
                 },
                 data,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row_bytes), rows_per_image: Some(h) },
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
         };
-        write(&p.y, &f.y, f.width, f.height);
-        write(&p.u, &f.u, cw, ch);
-        write(&p.v, &f.v, cw, ch);
+        write(&p.y, &f.y, f.width, f.width, f.height);
+        match (&f.chroma, &p.v) {
+            (Chroma::Interleaved(uv), _) => write(&p.u, uv, cw * 2, cw, ch),
+            (Chroma::Planar { u, v }, Some(v_tex)) => {
+                write(&p.u, u, cw, cw, ch);
+                write(v_tex, v, cw, cw, ch);
+            }
+            (Chroma::Planar { .. }, None) => {}
+        }
     }
 
     /// Draws the picture letterboxed to keep its aspect ratio.
@@ -368,7 +404,7 @@ impl VideoRenderer {
         let (w, h) = ((vw * scale).round(), (vh * scale).round());
         let (x, y) = (((tw - w) / 2.0).floor(), ((th - h) / 2.0).floor());
         pass.set_viewport(x, y, w.max(1.0), h.max(1.0), 0.0, 1.0);
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(if p.nv12 { &self.nv12 } else { &self.i420 });
         pass.set_bind_group(0, &p.bind, &[]);
         pass.draw(0..4, 0..1);
     }

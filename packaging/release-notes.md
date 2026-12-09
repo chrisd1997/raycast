@@ -1,5 +1,12 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.4.8
+
+* **Hardware video decoding on a Mac.** The Mac now decodes the stream with Apple's media engine instead of the processor. It takes a millisecond or two per frame, so a Mac can show every frame of a 1440p, 120 fps stream; before, it fell 20–25% behind. The stats overlay (Ctrl+Option+Shift+S) shows "hardware" next to the decode time.
+* **The computer you stream from sends frames on their own thread,** so sending one frame no longer delays encoding the next. At high bitrates this frees a few milliseconds per frame.
+* Both logs now show where the time goes: the Mac logs frames decoded and decode time, and the computer you stream from logs time spent reading the screen and encoding.
+* The computer you stream from still encodes on the processor. During gameplay at 1440p and 120 fps that remains the limit (about 80–90 fps). Graphics-card encoding is next.
+
 ## What's new in 0.4.7
 
 * **Fix for PDP and Turtle Beach controllers on a Mac** (such as the Rematch), and other licensed Xbox controllers. After switching a controller on, Windows tells it that its security check passed, and these controllers wait for that before they light up and send input. Beam now does the same for every wired Xbox controller.

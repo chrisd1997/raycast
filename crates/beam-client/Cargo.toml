@@ -24,3 +24,7 @@ if-addrs = "0.16.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nusb = "0.2.9"
+objc2-core-foundation = "0.3.2"
+objc2-core-media = "0.3.2"
+objc2-core-video = "0.3.2"
+objc2-video-toolbox = "0.3.2"
