@@ -1106,6 +1106,15 @@ fn settings_body(ui: &mut Ui, beam: &mut Beam, keep: &mut bool) {
                 .margin(Margin::symmetric(10, 7)),
         );
     });
+
+    ui.add_space(8.0);
+    ui.label(theme::faint("TROUBLESHOOTING"));
+    ui.add_space(4.0);
+    setting_row(ui, "Log", "What Beam did, for reporting a problem", |ui| {
+        if theme::button(ui, ButtonKind::Secondary, "Show log").clicked() {
+            crate::logfile::reveal();
+        }
+    });
 }
 
 fn banner(ctx: &egui::Context, beam: &mut Beam) {

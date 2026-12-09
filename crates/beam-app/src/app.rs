@@ -35,6 +35,34 @@ pub struct Target {
     pub pin: String,
 }
 
+/// What happened to input and drawing during a stream, logged every few
+/// seconds to see where input goes missing.
+pub struct StreamLog {
+    since: Instant,
+    mouse_events: u32,
+    mouse_sent: u32,
+    keys: u32,
+    clicks: u32,
+    frames: u32,
+    slowest_draw: Duration,
+    slowest_acquire: Duration,
+}
+
+impl StreamLog {
+    fn new() -> Self {
+        StreamLog {
+            since: Instant::now(),
+            mouse_events: 0,
+            mouse_sent: 0,
+            keys: 0,
+            clicks: 0,
+            frames: 0,
+            slowest_draw: Duration::ZERO,
+            slowest_acquire: Duration::ZERO,
+        }
+    }
+}
+
 pub struct Stream {
     pub session: Session,
     pub target: Target,
@@ -49,6 +77,7 @@ pub struct Stream {
     pub stutter: crate::wifi::StutterWatch,
     /// Show the "AirDrop is causing stutter" tip until then.
     pub stutter_tip_until: Option<Instant>,
+    log: StreamLog,
     mouse: (f64, f64),
     scroll: (f64, f64),
 }
@@ -318,6 +347,7 @@ impl Beam {
                     host_ip,
                     stutter: Default::default(),
                     stutter_tip_until: None,
+                    log: StreamLog::new(),
                     mouse: (0.0, 0.0),
                     scroll: (0.0, 0.0),
                 }));
@@ -440,6 +470,8 @@ pub struct App {
     /// `--connect` target, started once the window exists so "Display"
     /// resolution knows the screen size.
     pending_connect: Option<Target>,
+    /// When the event loop last finished a round (to spot a stalled window thread).
+    last_round: Option<Instant>,
 }
 
 impl App {
@@ -474,6 +506,7 @@ impl App {
             modifiers: ModifiersState::empty(),
             next_repaint: None,
             pending_connect,
+            last_round: None,
         }
     }
 
@@ -503,11 +536,19 @@ impl App {
                 .is_ok();
             if grabbed {
                 window.set_cursor_visible(false);
+                if !stream.captured {
+                    log::info!("mouse captured");
+                }
                 stream.captured = true;
+            } else {
+                log::warn!("couldn't capture the mouse");
             }
         } else {
             let _ = window.set_cursor_grab(CursorGrabMode::None);
             window.set_cursor_visible(true);
+            if stream.captured {
+                log::info!("mouse released");
+            }
             stream.captured = false;
         }
     }
@@ -516,6 +557,7 @@ impl App {
         for action in std::mem::take(&mut self.beam.actions) {
             match action {
                 Action::Fullscreen(on) => {
+                    log::info!("full screen {}", if on { "on" } else { "off" });
                     self.beam.fullscreen = on;
                     if let Some(w) = self.window() {
                         w.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
@@ -530,6 +572,34 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Every 5 s while streaming, logs what happened to input and drawing.
+    /// Returns whether a stream is running.
+    fn log_stream(&mut self) -> bool {
+        let fullscreen = self.beam.fullscreen;
+        let focused = self.gfx.as_ref().is_some_and(|g| g.window.has_focus());
+        let Some(s) = self.beam.stream_mut() else { return false };
+        if s.log.since.elapsed() < Duration::from_secs(5) {
+            return true;
+        }
+        let l = &s.log;
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        log::info!(
+            "last 5 s: {} mouse events ({} moves sent), {} keys, {} clicks, {} frames shown; slowest draw {:.0} ms ({:.0} ms waiting for the screen); captured {}, full screen {}, focused {}",
+            l.mouse_events,
+            l.mouse_sent,
+            l.keys,
+            l.clicks,
+            l.frames,
+            ms(l.slowest_draw),
+            ms(l.slowest_acquire),
+            s.captured,
+            fullscreen,
+            focused
+        );
+        s.log = StreamLog::new();
+        true
     }
 
     fn hotkey_held(&self) -> bool {
@@ -574,6 +644,7 @@ impl App {
                     return true;
                 }
                 if let Some(scancode) = keymap::scancode(code) {
+                    stream.log.keys += 1;
                     stream.session.send_input(ReliableInput::Key { scancode, down });
                 }
                 true
@@ -600,6 +671,7 @@ impl App {
                     winit::event::MouseButton::Forward => MouseButton::Forward,
                     winit::event::MouseButton::Other(_) => return true,
                 };
+                stream.log.clicks += 1;
                 stream.session.send_input(ReliableInput::MouseButton { button: b, down });
                 true
             }
@@ -637,6 +709,7 @@ impl App {
     }
 
     fn redraw(&mut self) {
+        let draw_started = Instant::now();
         self.beam.poll_session();
         self.beam.poll_driver();
         self.beam.poll_airdrop();
@@ -661,8 +734,22 @@ impl App {
         state.handle_platform_output(&gfx.window, out.platform_output);
         let jobs = self.egui.tessellate(out.shapes, out.pixels_per_point);
         gfx.render(&jobs, &out.textures_delta, out.pixels_per_point, streaming);
-        if let (Some(timing), Screen::Streaming(stream)) = (shown, &self.beam.screen) {
-            stream.session.frame_shown(timing);
+        let acquire = gfx.last_acquire;
+        if let Screen::Streaming(stream) = &mut self.beam.screen {
+            if let Some(timing) = shown {
+                stream.session.frame_shown(timing);
+                stream.log.frames += 1;
+            }
+            let took = draw_started.elapsed();
+            if took > Duration::from_millis(150) {
+                log::warn!(
+                    "drawing a frame took {:.0} ms ({:.0} ms waiting for the screen)",
+                    took.as_secs_f64() * 1000.0,
+                    acquire.as_secs_f64() * 1000.0
+                );
+            }
+            stream.log.slowest_draw = stream.log.slowest_draw.max(took);
+            stream.log.slowest_acquire = stream.log.slowest_acquire.max(acquire);
         }
 
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
@@ -749,6 +836,8 @@ impl ApplicationHandler<UserEvent> for App {
                 self.request_redraw();
             }
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::Focused(focused) => log::info!("window {}", if focused { "focused" } else { "lost focus" }),
+            WindowEvent::Occluded(hidden) => log::info!("window {}", if hidden { "hidden" } else { "visible" }),
             _ => {}
         }
         if !self.beam.actions.is_empty() {
@@ -762,15 +851,18 @@ impl ApplicationHandler<UserEvent> for App {
         // moves the pointer smoothly. Sub-pixel remainders carry over.
         if let DeviceEvent::MouseMotion { delta } = event
             && let Some(s) = self.beam.stream_mut()
-            && s.captured
-            && !s.menu
         {
+            s.log.mouse_events += 1;
+            if !s.captured || s.menu {
+                return;
+            }
             s.mouse.0 += delta.0;
             s.mouse.1 += delta.1;
             let (dx, dy) = (s.mouse.0.trunc(), s.mouse.1.trunc());
             if dx != 0.0 || dy != 0.0 {
                 s.mouse.0 -= dx;
                 s.mouse.1 -= dy;
+                s.log.mouse_sent += 1;
                 s.session.mouse_move(dx as i32, dy as i32);
             }
         }
@@ -796,7 +888,24 @@ impl ApplicationHandler<UserEvent> for App {
         // AirDrop goes back on when streaming stops, even if Beam's window
         // isn't being drawn (hosting from the background), so check now and then.
         self.beam.poll_airdrop();
-        let airdrop_check = self.beam.airdrop.engaged().then(|| Instant::now() + Duration::from_secs(2));
+        // While streaming, wake at least once a second for the log summary; a
+        // longer gap means the window thread was stuck.
+        let streaming = self.log_stream();
+        let now = Instant::now();
+        if streaming
+            && let Some(last) = self.last_round
+            && now - last > Duration::from_millis(2500)
+        {
+            log::warn!("the window thread didn't run for {:.1} s", (now - last).as_secs_f64());
+        }
+        self.last_round = streaming.then_some(now);
+        let check_at = if streaming {
+            Some(now + Duration::from_secs(1))
+        } else if self.beam.airdrop.engaged() {
+            Some(now + Duration::from_secs(2))
+        } else {
+            None
+        };
         let repaint = match self.next_repaint {
             Some(t) if t <= Instant::now() => {
                 self.next_repaint = None;
@@ -805,7 +914,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             other => other,
         };
-        let wake = match (repaint, airdrop_check) {
+        let wake = match (repaint, check_at) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };

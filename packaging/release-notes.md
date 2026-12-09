@@ -1,10 +1,14 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.4.3
+
+* **Beam keeps a log**, for tracking down problems: *Settings → Show log*. On a Mac it's at `~/Library/Logs/Beam/beam.log`, on Windows at `%LOCALAPPDATA%\Beam\logseam.log`.
+* While streaming, both computers add a line every 5 seconds. The computer you're using counts the mouse movements, keys and clicks it sent and the pictures it showed. The computer being streamed counts what it received and the pictures it sent, plus any input Windows refused. Changes to focus, full screen and mouse capture are logged too, and so are stalls of the window. Comparing the two logs shows where input goes missing.
+* Works with 0.4.0 and later.
+
 ## What's new in 0.4.2
 
 * **Fix for Wi-Fi stutter on a Mac.** About once a second a Mac's Wi-Fi briefly pauses for AirDrop and Handoff (AWDL), and the stream stutters at that rhythm. Beam now notices that rhythm. When AirDrop is on and the stream goes over Wi-Fi, it suggests the fix, and **Pause AirDrop while streaming** applies it. You'll find the button in the stream menu (Ctrl+Option+Shift+M), or under *This computer* while the Mac is sharing. macOS asks for your password, and AirDrop turns back on when the stream ends or Beam quits.
-* Beam also labels its network traffic on a Mac as real-time (*interactive video*). On its own that didn't stop the stutter.
-* Works with 0.4.0, so only the Mac needs updating.
 
 ## What's new in 0.4
 

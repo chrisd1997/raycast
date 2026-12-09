@@ -93,10 +93,12 @@ fn run(shared: Arc<Mutex<Shared>>, cmds: Receiver<Cmd>) {
             while let Some(e) = ev {
                 match e.event {
                     EventType::Connected => {
+                        log::info!("controller connected: {}", gilrs.gamepad(e.id).name());
                         assign(&mut slots, e.id);
                         changed_list = true;
                     }
                     EventType::Disconnected => {
+                        log::info!("controller disconnected: {}", gilrs.gamepad(e.id).name());
                         if let Some(i) = slots.iter().position(|s| s.as_ref().is_some_and(|s| s.id == e.id)) {
                             slots[i] = None;
                             released.push(i as u8);

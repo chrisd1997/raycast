@@ -4,15 +4,23 @@ use super::RumbleFn;
 use beam_proto::{GamepadState, MAX_GAMEPADS, MouseButton};
 use crossbeam_channel::{Sender, unbounded};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use vigem_client::{Client, TargetId, XButtons, XGamepad, Xbox360Wired};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+static BLOCKED: AtomicU32 = AtomicU32::new(0);
 
 fn send(input: INPUT) {
     let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
     if sent == 0 {
         // Usually UIPI: the focused window belongs to an elevated process.
-        log::debug!("SendInput was blocked (is the focused app running as administrator?)");
+        BLOCKED.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Inputs Windows refused since the last call.
+pub fn take_blocked() -> u32 {
+    BLOCKED.swap(0, Ordering::Relaxed)
 }
 
 pub fn key(scancode: u16, down: bool) {

@@ -13,7 +13,7 @@ use beam_proto::*;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,11 @@ pub(crate) struct SessionCtl {
     /// Repair data percentage; raised when the client still loses frames.
     fec_percent: std::sync::atomic::AtomicUsize,
     control_tx: Sender<HostMsg>,
+    /// Input received since the last log summary: mouse moves, keys and
+    /// clicks, controller updates.
+    got_mouse: AtomicU32,
+    got_keys: AtomicU32,
+    got_pads: AtomicU32,
 }
 
 impl SessionCtl {
@@ -71,7 +76,10 @@ impl SessionCtl {
                 }
                 let _ = socket.send_to(&udp::encode_hello_ack(self.id), from);
             }
-            ClientPacket::MouseMove { dx, dy, .. } => self.kbm.lock().unwrap().mouse_move(dx as i32, dy as i32),
+            ClientPacket::MouseMove { dx, dy, .. } => {
+                self.got_mouse.fetch_add(1, Ordering::Relaxed);
+                self.kbm.lock().unwrap().mouse_move(dx as i32, dy as i32);
+            }
             ClientPacket::Gamepad { seq, pad, connected, state, .. } => {
                 if pad >= MAX_GAMEPADS {
                     return;
@@ -87,6 +95,7 @@ impl SessionCtl {
                     }
                     *slot = Some(seq);
                 }
+                self.got_pads.fetch_add(1, Ordering::Relaxed);
                 let bit = 1u8 << pad;
                 if connected {
                     self.pads_connected.fetch_or(bit, Ordering::Relaxed);
@@ -189,6 +198,9 @@ pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr
         pad_seq: Mutex::new([None; MAX_GAMEPADS as usize]),
         pads_connected: AtomicU8::new(0),
         fec_percent: std::sync::atomic::AtomicUsize::new(fec::PARITY_PERCENT),
+        got_mouse: AtomicU32::new(0),
+        got_keys: AtomicU32::new(0),
+        got_pads: AtomicU32::new(0),
         control_tx,
     });
 
@@ -276,7 +288,10 @@ pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr
                 log::debug!("keyframe requested; repair data now {}%", ctl.fec_percent.load(Ordering::SeqCst));
                 ctl.keyframe.store(true, Ordering::SeqCst);
             }
-            Ok(ClientMsg::Input(input)) => ctl.kbm.lock().unwrap().apply(input),
+            Ok(ClientMsg::Input(input)) => {
+                ctl.got_keys.fetch_add(1, Ordering::Relaxed);
+                ctl.kbm.lock().unwrap().apply(input);
+            }
             Ok(ClientMsg::Ping { client_time_us }) => {
                 let _ = ctl.control_tx.send(HostMsg::Pong { client_time_us });
             }
@@ -410,8 +425,23 @@ fn run_video(
     // each pass refines the detail the encoder had to drop while things moved.
     const REFRESH_FRAMES: u32 = 10;
     let mut refresh_left: u32 = 0;
+    // A summary in the log every few seconds, to see where input goes missing.
+    let mut summary_at = Instant::now();
+    let mut frames_sent: u32 = 0;
 
     while !ctl.stopped() {
+        if summary_at.elapsed() >= Duration::from_secs(5) {
+            let blocked = crate::input::take_blocked();
+            let blocked = if blocked > 0 { format!(" ({blocked} refused by the system)") } else { String::new() };
+            log::info!(
+                "last 5 s: received {} mouse moves, {} keys/clicks, {} controller updates{blocked}; sent {frames_sent} frames",
+                ctl.got_mouse.swap(0, Ordering::Relaxed),
+                ctl.got_keys.swap(0, Ordering::Relaxed),
+                ctl.got_pads.swap(0, Ordering::Relaxed),
+            );
+            summary_at = Instant::now();
+            frames_sent = 0;
+        }
         let since = last_encode.map_or(interval, |t| t.elapsed());
         let busy = dirty || refresh_left > 0;
         let wait = if busy { interval.saturating_sub(since) } else { Duration::from_millis(100) };
@@ -475,6 +505,7 @@ fn run_video(
         }
         send_frame(&socket, dest, frame_id, capture_us, frame.keyframe, frame.data, &mut packet, pace, fec_percent);
         frame_id = frame_id.wrapping_add(1);
+        frames_sent += 1;
 
         stats.frames += 1;
         stats.bytes += frame.data.len();

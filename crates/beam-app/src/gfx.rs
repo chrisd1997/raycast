@@ -5,6 +5,7 @@ use beam_client::DecodedFrame;
 use egui_wgpu::wgpu;
 use egui_winit::winit::window::Window;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub struct Gfx {
     pub window: Arc<Window>,
@@ -15,6 +16,8 @@ pub struct Gfx {
     modes: Vec<wgpu::PresentMode>,
     pub egui: egui_wgpu::Renderer,
     video: VideoRenderer,
+    /// How long the last frame waited for the screen to free a buffer.
+    pub last_acquire: Duration,
 }
 
 impl Gfx {
@@ -77,7 +80,7 @@ impl Gfx {
         };
         let egui = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
         let video = VideoRenderer::new(&device, format);
-        let mut gfx = Gfx { window, surface, device, queue, config, modes: caps.present_modes, egui, video };
+        let mut gfx = Gfx { window, surface, device, queue, config, modes: caps.present_modes, egui, video, last_acquire: Duration::ZERO };
         gfx.set_low_latency(low_latency);
         Ok(gfx)
     }
@@ -137,14 +140,17 @@ impl Gfx {
         pixels_per_point: f32,
         show_video: bool,
     ) {
-        let frame = match self.surface.get_current_texture() {
+        let acquire = Instant::now();
+        let frame = self.surface.get_current_texture();
+        self.last_acquire = acquire.elapsed();
+        let frame = match frame {
             Ok(f) => f,
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
                 self.surface.configure(&self.device, &self.config);
                 return;
             }
             Err(e) => {
-                log::debug!("surface: {e}");
+                log::warn!("no frame to draw into after {:.0} ms: {e}", self.last_acquire.as_secs_f64() * 1000.0);
                 return;
             }
         };

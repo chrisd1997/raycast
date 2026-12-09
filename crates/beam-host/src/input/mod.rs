@@ -15,6 +15,15 @@ use macos as platform;
 #[cfg(target_os = "macos")]
 pub use macos::{accessibility_trusted, request_accessibility};
 
+/// Inputs the OS refused since the last call (Windows: typically because the
+/// focused app runs as administrator and Beam doesn't).
+pub fn take_blocked() -> u32 {
+    #[cfg(windows)]
+    return windows::take_blocked();
+    #[cfg(not(windows))]
+    0
+}
+
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::*;

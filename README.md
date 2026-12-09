@@ -149,6 +149,12 @@ keeps AWDL down until the stream ends or Beam quits, then turns it back on.
 Other fixes: use Ethernet, or set the router's 5 GHz Wi-Fi to channel 149 (or
 44), where AWDL doesn't need to switch channels.
 
+**Log.** Beam logs to `~/Library/Logs/Beam/beam.log` (Mac) or
+`%LOCALAPPDATA%\Beam\logseam.log` (Windows); *Settings → Show log* opens it.
+While streaming, both computers add a line every 5 seconds counting the input
+sent and received and the frames sent and shown. Comparing the two logs shows
+where input goes missing.
+
 To type-check the macOS code from Windows: `rustup target add aarch64-apple-darwin`
 then `cargo check --target aarch64-apple-darwin -p beam-app --no-default-features`.
 
