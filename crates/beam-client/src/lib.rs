@@ -62,7 +62,11 @@ pub struct Stats {
     pub fps: f32,
     pub bitrate_kbps: f32,
     pub rtt_ms: f32,
+    /// Worst round trip of the last few pings: spikes point at Wi-Fi trouble.
+    pub rtt_peak_ms: f32,
     pub decode_ms: f32,
+    /// Longest wait between two pictures in the last second: shows hitches.
+    pub max_frame_gap_ms: f32,
     pub lost_frames: u64,
 }
 
@@ -353,6 +357,8 @@ fn decode_loop(inner: &Inner, mut decoder: Decoder, frames: Receiver<EncodedFram
     let mut window = Instant::now();
     let mut decoded = 0u32;
     let mut decode_time = Duration::ZERO;
+    let mut last_picture: Option<Instant> = None;
+    let mut max_gap = Duration::ZERO;
     while !inner.stopped() {
         let frame = match frames.recv_timeout(Duration::from_millis(100)) {
             Ok(f) => f,
@@ -364,6 +370,11 @@ fn decode_loop(inner: &Inner, mut decoder: Decoder, frames: Receiver<EncodedFram
             Ok(Some(pic)) => {
                 decode_time += t.elapsed();
                 decoded += 1;
+                let now = Instant::now();
+                if let Some(prev) = last_picture {
+                    max_gap = max_gap.max(now - prev);
+                }
+                last_picture = Some(now);
                 *inner.frame.lock().unwrap() = Some(pic);
                 (inner.waker)();
             }
@@ -377,20 +388,28 @@ fn decode_loop(inner: &Inner, mut decoder: Decoder, frames: Receiver<EncodedFram
             let mut s = inner.stats.lock().unwrap();
             s.fps = decoded as f32 / window.elapsed().as_secs_f32();
             s.decode_ms = decode_time.as_secs_f32() * 1000.0 / decoded.max(1) as f32;
+            s.max_frame_gap_ms = max_gap.as_secs_f32() * 1000.0;
             decoded = 0;
             decode_time = Duration::ZERO;
+            max_gap = Duration::ZERO;
             window = Instant::now();
         }
     }
 }
 
 fn control_reader(inner: &Inner, mut tcp: TcpStream) {
+    let mut recent = std::collections::VecDeque::with_capacity(5);
     while !inner.stopped() {
         match read_msg::<_, HostMsg>(&mut tcp) {
             Ok(HostMsg::Pong { client_time_us }) => {
                 let rtt = inner.now_us().saturating_sub(client_time_us) as f32 / 1000.0;
+                if recent.len() == 5 {
+                    recent.pop_front();
+                }
+                recent.push_back(rtt);
                 let mut s = inner.stats.lock().unwrap();
                 s.rtt_ms = if s.rtt_ms == 0.0 { rtt } else { s.rtt_ms * 0.7 + rtt * 0.3 };
+                s.rtt_peak_ms = recent.iter().copied().fold(0.0, f32::max);
             }
             Ok(HostMsg::Rumble { pad, large, small }) => (inner.rumble)(pad, large, small),
             Ok(HostMsg::Goodbye { message }) => inner.end(message),

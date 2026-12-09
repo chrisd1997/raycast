@@ -710,12 +710,22 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        // Send motion as soon as it arrives, at the mouse's own rate, so the host
+        // moves the pointer smoothly. Sub-pixel remainders carry over.
         if let DeviceEvent::MouseMotion { delta } = event
             && let Some(s) = self.beam.stream_mut()
-                && s.captured && !s.menu {
-                    s.mouse.0 += delta.0;
-                    s.mouse.1 += delta.1;
-                }
+            && s.captured
+            && !s.menu
+        {
+            s.mouse.0 += delta.0;
+            s.mouse.1 += delta.1;
+            let (dx, dy) = (s.mouse.0.trunc(), s.mouse.1.trunc());
+            if dx != 0.0 || dy != 0.0 {
+                s.mouse.0 -= dx;
+                s.mouse.1 -= dy;
+                s.session.mouse_move(dx as i32, dy as i32);
+            }
+        }
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
@@ -734,15 +744,6 @@ impl ApplicationHandler<UserEvent> for App {
             crate::updater::relaunch(&path);
             event_loop.exit();
             return;
-        }
-        // Send mouse motion once per batch of OS events rather than per event.
-        if let Some(s) = self.beam.stream_mut() {
-            let (dx, dy) = (s.mouse.0.trunc(), s.mouse.1.trunc());
-            if dx != 0.0 || dy != 0.0 {
-                s.mouse.0 -= dx;
-                s.mouse.1 -= dy;
-                s.session.mouse_move(dx as i32, dy as i32);
-            }
         }
         match self.next_repaint {
             Some(t) if t <= Instant::now() => {

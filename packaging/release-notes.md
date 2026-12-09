@@ -1,5 +1,11 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.2.1
+
+* **Smoother mouse from a Mac.** Drawing no longer waits for the display to refresh. That wait also held up mouse movement, so the pointer hitched on the other computer. Mouse movement is now sent the instant it happens.
+* The performance stats (Ctrl+Alt+Shift+S, on a Mac Ctrl+Option+Shift+S) now show the peak network delay and the longest gap between frames, which tells Wi-Fi hiccups apart from other stutters.
+* 0.2.1 works with 0.2.0, so you can update the two computers in any order.
+
 ## What's new in 0.2
 
 * **Sharper picture.** Streams at your screen's resolution by default (was 1080p), with a bitrate the host picks for that resolution and frame rate (was a fixed 20 Mbps). Existing installs switch to the new defaults automatically.

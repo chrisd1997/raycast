@@ -590,13 +590,15 @@ fn streaming(ctx: &egui::Context, beam: &mut Beam) {
 
 fn stats_lines(ui: &mut Ui, s: &beam_client::Stats) {
     let line = format!(
-        "{}×{}  ·  {:.0} fps  ·  {:.1} Mbps\nnetwork {:.1} ms  ·  decode {:.1} ms  ·  lost {}",
+        "{}×{}  ·  {:.0} fps  ·  {:.1} Mbps\nnetwork {:.1} ms (peak {:.0})  ·  decode {:.1} ms\nlongest frame gap {:.0} ms  ·  lost {}",
         s.width,
         s.height,
         s.fps,
         s.bitrate_kbps / 1000.0,
         s.rtt_ms,
+        s.rtt_peak_ms,
         s.decode_ms,
+        s.max_frame_gap_ms,
         s.lost_frames
     );
     ui.label(RichText::new(line).monospace().size(12.5).color(theme::TEXT));

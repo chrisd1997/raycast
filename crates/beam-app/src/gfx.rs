@@ -82,18 +82,28 @@ impl Gfx {
         Ok(gfx)
     }
 
-    /// Low latency presents immediately (may tear); otherwise prefer tear-free mailbox.
+    /// Picks how frames reach the screen. Drawing must never wait for vsync:
+    /// the window's thread also delivers mouse input, and a blocked thread
+    /// makes mouse movement arrive in bursts (hitches on the host).
+    ///
+    /// * Windows: mailbox (no tearing, no waiting); "lowest latency" uses immediate.
+    /// * macOS: Metal has no mailbox; immediate turns display sync off, and since
+    ///   the window server composites windows, that doesn't tear.
+    /// * Fifo (wait for vsync) only as a last resort, with an extra buffer.
     pub fn set_low_latency(&mut self, low_latency: bool) {
         use wgpu::PresentMode::*;
-        let order: &[wgpu::PresentMode] = if low_latency { &[Immediate, Mailbox, Fifo] } else { &[Mailbox, Fifo] };
+        let order: &[wgpu::PresentMode] = if low_latency || cfg!(target_os = "macos") {
+            &[Immediate, Mailbox, Fifo]
+        } else {
+            &[Mailbox, Immediate, Fifo]
+        };
         let mode = order.iter().copied().find(|m| self.modes.contains(m)).unwrap_or(Fifo);
         if mode != self.config.present_mode {
             log::info!("present mode {mode:?}");
-            self.config.present_mode = mode;
-            self.surface.configure(&self.device, &self.config);
-        } else {
-            self.surface.configure(&self.device, &self.config);
         }
+        self.config.present_mode = mode;
+        self.config.desired_maximum_frame_latency = if mode == Fifo { 2 } else { 1 };
+        self.surface.configure(&self.device, &self.config);
     }
 
     pub fn max_texture_side(&self) -> usize {
