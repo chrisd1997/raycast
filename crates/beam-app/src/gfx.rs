@@ -133,27 +133,47 @@ impl Gfx {
         self.video.planes.as_ref().map(|p| p.size)
     }
 
+    /// Whether drawing waits until the screen has taken the previous picture,
+    /// so that drawing again straight away lands on the next refresh (which
+    /// pacing relies on). Mailbox, and immediate outside macOS, replace a
+    /// picture that isn't on screen yet instead.
+    pub fn waits_for_screen(&self) -> bool {
+        cfg!(target_os = "macos") || self.config.present_mode == wgpu::PresentMode::Fifo
+    }
+
+    /// Waits for the screen to free a buffer to draw into. Pick the picture to
+    /// show after this, so one that arrives during the wait still makes it.
+    pub fn acquire(&mut self) -> Option<wgpu::SurfaceTexture> {
+        let acquire = Instant::now();
+        for _ in 0..2 {
+            match self.surface.get_current_texture() {
+                Ok(frame) => {
+                    self.last_acquire = acquire.elapsed();
+                    return Some(frame);
+                }
+                Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+                    self.surface.configure(&self.device, &self.config);
+                }
+                Err(e) => {
+                    self.last_acquire = acquire.elapsed();
+                    log::warn!("no frame to draw into after {:.0} ms: {e}", self.last_acquire.as_secs_f64() * 1000.0);
+                    return None;
+                }
+            }
+        }
+        self.last_acquire = acquire.elapsed();
+        None
+    }
+
+    /// Draws into `frame` (from [`Gfx::acquire`]) and shows it.
     pub fn render(
         &mut self,
+        frame: wgpu::SurfaceTexture,
         jobs: &[egui::ClippedPrimitive],
         textures: &egui::TexturesDelta,
         pixels_per_point: f32,
         show_video: bool,
     ) {
-        let acquire = Instant::now();
-        let frame = self.surface.get_current_texture();
-        self.last_acquire = acquire.elapsed();
-        let frame = match frame {
-            Ok(f) => f,
-            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
-                self.surface.configure(&self.device, &self.config);
-                return;
-            }
-            Err(e) => {
-                log::warn!("no frame to draw into after {:.0} ms: {e}", self.last_acquire.as_secs_f64() * 1000.0);
-                return;
-            }
-        };
         let view = frame.texture.create_view(&Default::default());
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [self.config.width, self.config.height],

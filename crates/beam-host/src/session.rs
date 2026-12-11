@@ -426,8 +426,7 @@ fn run_video(
             send_frame(&socket, o.dest, o.frame_id, o.capture_us, o.keyframe, &o.data, &mut packet, pace, o.fec_percent);
         }
     })?;
-    let interval = Duration::from_secs_f64(1.0 / fps as f64);
-    let slack = Duration::from_micros(500);
+    let mut clock = FrameClock::new(fps, Instant::now());
     let mut picture = I420::new(2, 2);
     let mut last_encode: Option<Instant> = None;
     let mut dirty = false;
@@ -468,13 +467,18 @@ fn run_video(
             frames_sent = 0;
             (reading, encoding) = (Duration::ZERO, Duration::ZERO);
         }
-        let since = last_encode.map_or(interval, |t| t.elapsed());
-        let busy = dirty || refresh_left > 0;
-        let wait = if busy { interval.saturating_sub(since) } else { KEEPALIVE.saturating_sub(since).max(Duration::from_millis(1)) };
+        let since = last_encode.map_or(clock.interval, |t| t.elapsed());
+        let wait = if dirty || refresh_left > 0 {
+            let now = Instant::now();
+            clock.due(now, !dirty).saturating_duration_since(now)
+        } else {
+            KEEPALIVE.saturating_sub(since).max(Duration::from_millis(1))
+        };
         match cap.acquire(wait) {
             Ok(true) => {
                 dirty = true;
                 refresh_left = REFRESH_FRAMES;
+                clock.changed(Instant::now());
                 capture_failing_since = None;
             }
             Ok(false) => {}
@@ -495,8 +499,7 @@ fn run_video(
         if !dirty && refresh_left == 0 && last_encode.is_some_and(|t| t.elapsed() >= KEEPALIVE) {
             refresh_left = 1;
         }
-        let since = last_encode.map_or(interval, |t| t.elapsed());
-        if !(dirty || refresh_left > 0) || since + slack < interval {
+        if !(dirty || refresh_left > 0) || !clock.ready(Instant::now(), !dirty) {
             continue;
         }
         let Some(dest) = *ctl.client_udp.lock().unwrap() else {
@@ -529,6 +532,7 @@ fn run_video(
             refresh_left = refresh_left.saturating_sub(1);
         }
         last_encode = Some(started);
+        clock.sent(started);
 
         let encoded = if hardware {
             match cap.encode_hardware(fresh, force_key) {
@@ -601,6 +605,53 @@ fn run_video(
         }
     }
     Ok(())
+}
+
+/// When frames go out: on a fixed clock, so the stream runs at exactly its
+/// frame rate. (Spacing each frame from the one before drifted to ~123 fps
+/// at 120, so a viewer whose screen refreshes at 120 Hz had to drop frames.)
+struct FrameClock {
+    interval: Duration,
+    next_due: Option<Instant>,
+    /// When the screen last changed.
+    changed: Instant,
+}
+
+impl FrameClock {
+    /// A frame may go out this early.
+    const SLACK: Duration = Duration::from_micros(500);
+    /// Refresh passes (the same picture again, to sharpen it) wait until the
+    /// screen has been still this long. While things move, a repeat would
+    /// only arrive just before the next new picture and hold it back.
+    const STILL: Duration = Duration::from_millis(50);
+
+    fn new(fps: u32, now: Instant) -> Self {
+        FrameClock { interval: Duration::from_secs_f64(1.0 / fps.max(1) as f64), next_due: None, changed: now }
+    }
+
+    fn changed(&mut self, at: Instant) {
+        self.changed = at;
+    }
+
+    /// When the next frame may go out: a new picture, or a refresh pass.
+    fn due(&self, now: Instant, refresh_only: bool) -> Instant {
+        let due = self.next_due.unwrap_or(now);
+        if refresh_only { due.max(self.changed + Self::STILL) } else { due }
+    }
+
+    fn ready(&self, now: Instant, refresh_only: bool) -> bool {
+        now + Self::SLACK >= self.due(now, refresh_only)
+    }
+
+    /// A frame went out at `at`. The next is due one interval after this one
+    /// was, so a frame that went out a little late doesn't push back the
+    /// ones after it. After a pause, the clock starts again.
+    fn sent(&mut self, at: Instant) {
+        self.next_due = Some(match self.next_due {
+            Some(due) if at < due + self.interval / 2 => due + self.interval,
+            _ => at + self.interval,
+        });
+    }
 }
 
 /// An encoded frame on its way to the sending thread.
@@ -680,7 +731,98 @@ fn send_datagram(socket: &UdpSocket, buf: &[u8], dest: SocketAddr) {
 
 #[cfg(test)]
 mod tests {
-    use super::auto_bitrate_kbps;
+    use super::{FrameClock, auto_bitrate_kbps};
+    use std::time::{Duration, Instant};
+
+    struct Run {
+        /// New pictures sent, and repeats (refresh passes).
+        fresh: u32,
+        repeats: u32,
+        /// Longest a new picture waited to go out.
+        longest_wait: Duration,
+    }
+
+    /// Runs the capture loop's timing for a stream at `fps` against a screen
+    /// that changes at the given times (seconds), for `secs` seconds.
+    fn simulate(fps: u32, changes: &[f64], secs: f64) -> Run {
+        let start = Instant::now();
+        let at = |s: f64| start + Duration::from_secs_f64(s);
+        let mut clock = FrameClock::new(fps, start);
+        let mut changes = changes.iter().map(|&s| at(s)).peekable();
+        let end = at(secs);
+        let (mut now, mut dirty, mut changed_at, mut refresh_left) = (start, false, start, 0u32);
+        let mut run = Run { fresh: 0, repeats: 0, longest_wait: Duration::ZERO };
+        while now < end {
+            // acquire(): back when the screen changes or the wait is over.
+            let next_change = changes.peek().copied().unwrap_or(end);
+            let wake = if dirty || refresh_left > 0 { clock.due(now, !dirty).max(now) } else { next_change };
+            if next_change <= wake && changes.next().is_some() {
+                now = next_change;
+                if !dirty {
+                    changed_at = now;
+                }
+                dirty = true;
+                refresh_left = 10;
+                clock.changed(now);
+            } else if wake < end {
+                now = wake;
+            } else {
+                break;
+            }
+            if (dirty || refresh_left > 0) && clock.ready(now, !dirty) {
+                if dirty {
+                    run.fresh += 1;
+                    run.longest_wait = run.longest_wait.max(now - changed_at);
+                    dirty = false;
+                } else {
+                    run.repeats += 1;
+                    refresh_left -= 1;
+                }
+                clock.sent(now);
+            }
+        }
+        run
+    }
+
+    fn every(hz: f64, from: f64, until: f64) -> Vec<f64> {
+        (0..).map(|i| from + i as f64 / hz).take_while(|&t| t < until).collect()
+    }
+
+    #[test]
+    fn a_fast_screen_streams_at_exactly_the_frame_rate() {
+        // A 165 Hz screen in a 120 fps stream: 120 a second, not more.
+        let run = simulate(120, &every(165.0, 0.001, 10.0), 10.0);
+        assert!((1199..=1201).contains(&run.fresh), "{} frames", run.fresh);
+        assert_eq!(run.repeats, 0);
+    }
+
+    #[test]
+    fn a_screen_at_the_stream_rate_sends_each_picture_once() {
+        // Slightly slower than the stream, so its timing drifts across every
+        // point of the frame clock over the 10 s.
+        for phase in [0.0, 0.002, 0.004, 0.006, 0.008] {
+            let changes = every(119.9, phase, 10.0);
+            let run = simulate(120, &changes, 10.0);
+            assert!(run.fresh as usize >= changes.len() - 1, "phase {phase}: {} of {}", run.fresh, changes.len());
+            assert_eq!(run.repeats, 0, "phase {phase}");
+            assert!(run.longest_wait <= Duration::from_micros(8_400), "phase {phase}: {:?}", run.longest_wait);
+        }
+    }
+
+    #[test]
+    fn a_60_hz_game_in_a_120_fps_stream_sends_no_repeats() {
+        let run = simulate(120, &every(60.0, 0.003, 10.0), 10.0);
+        assert!((599..=600).contains(&run.fresh), "{} frames", run.fresh);
+        assert_eq!(run.repeats, 0);
+        assert!(run.longest_wait < Duration::from_micros(8_400), "{:?}", run.longest_wait);
+    }
+
+    #[test]
+    fn a_still_screen_gets_its_refresh_passes() {
+        let run = simulate(120, &every(165.0, 0.0, 1.0), 2.0);
+        assert!((119..=121).contains(&run.fresh), "{} frames", run.fresh);
+        assert_eq!(run.repeats, 10);
+    }
 
     #[test]
     fn auto_bitrate_scales_with_picture() {

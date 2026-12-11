@@ -44,12 +44,34 @@ pub struct StreamLog {
     keys: u32,
     clicks: u32,
     frames: u32,
+    /// Pictures skipped before this stretch began (the session counts from the start).
+    skipped_before: u64,
+    /// From decoded to on screen, over the frames shown.
+    waited: Duration,
+    longest_wait: Duration,
     slowest_draw: Duration,
     slowest_acquire: Duration,
 }
 
+impl Stream {
+    /// How long a decoded picture may wait for the screen, if pictures are
+    /// paced (shown one per refresh, in order) rather than newest-only.
+    fn pacing_budget(&self, low_latency: bool, waits_for_screen: bool) -> Option<Duration> {
+        if low_latency || !waits_for_screen {
+            return None;
+        }
+        let fps = self.session.welcome.fps.max(1) as f64;
+        // A stream faster than the screen can't be shown in full: newest only.
+        if self.screen_hz.is_some_and(|hz| fps > hz * 1.05) {
+            return None;
+        }
+        // Up to one and a half frames: covers pictures that arrive together.
+        Some(Duration::from_secs_f64(1.5 / fps))
+    }
+}
+
 impl StreamLog {
-    fn new() -> Self {
+    fn new(skipped_before: u64) -> Self {
         StreamLog {
             since: Instant::now(),
             mouse_events: 0,
@@ -57,6 +79,9 @@ impl StreamLog {
             keys: 0,
             clicks: 0,
             frames: 0,
+            skipped_before,
+            waited: Duration::ZERO,
+            longest_wait: Duration::ZERO,
             slowest_draw: Duration::ZERO,
             slowest_acquire: Duration::ZERO,
         }
@@ -81,6 +106,9 @@ pub struct Stream {
     pub pads_seen: usize,
     /// Show "the host can't receive controllers" until then.
     pub pad_tip_until: Option<Instant>,
+    /// The refresh rate of the screen the window is on, and when we last looked.
+    screen_hz: Option<f64>,
+    screen_checked: Option<Instant>,
     log: StreamLog,
     mouse: (f64, f64),
     scroll: (f64, f64),
@@ -354,7 +382,9 @@ impl Beam {
                     stutter_tip_until: None,
                     pads_seen,
                     pad_tip_until: None,
-                    log: StreamLog::new(),
+                    screen_hz: None,
+                    screen_checked: None,
+                    log: StreamLog::new(0),
                     mouse: (0.0, 0.0),
                     scroll: (0.0, 0.0),
                 }));
@@ -586,6 +616,8 @@ impl App {
     fn log_stream(&mut self) -> bool {
         let fullscreen = self.beam.fullscreen;
         let focused = self.gfx.as_ref().is_some_and(|g| g.window.has_focus());
+        let low_latency = self.beam.settings.low_latency;
+        let waits_for_screen = self.gfx.as_ref().is_some_and(|g| g.waits_for_screen());
         let Some(s) = self.beam.stream_mut() else { return false };
         if s.log.since.elapsed() < Duration::from_secs(5) {
             return true;
@@ -593,13 +625,23 @@ impl App {
         let l = &s.log;
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         let st = s.session.stats();
+        let skipped = s.session.skipped_frames();
+        let screen = match s.screen_hz {
+            Some(hz) => format!("{hz:.0} Hz screen"),
+            None => "screen rate unknown".into(),
+        };
+        let pacing = if s.pacing_budget(low_latency, waits_for_screen).is_some() { "paced" } else { "newest only" };
         log::info!(
-            "last 5 s: {} mouse events ({} moves sent), {} keys, {} clicks, {} frames shown (last second: {:.0} decoded, {:.1} ms each in {}); slowest draw {:.0} ms ({:.0} ms waiting for the screen); captured {}, full screen {}, focused {}",
+            "last 5 s: {} mouse events ({} moves sent), {} keys, {} clicks, {} frames shown and {} skipped ({pacing}, {screen}), {:.1} ms from decoded to drawn on average (at most {:.0} ms), {} lost so far (last second: {:.0} decoded, {:.1} ms each in {}); slowest draw {:.0} ms ({:.0} ms waiting for the screen); captured {}, full screen {}, focused {}",
             l.mouse_events,
             l.mouse_sent,
             l.keys,
             l.clicks,
             l.frames,
+            skipped - l.skipped_before,
+            ms(l.waited) / l.frames.max(1) as f64,
+            ms(l.longest_wait),
+            st.lost_frames,
             st.fps,
             st.decode_ms,
             st.decoder,
@@ -609,7 +651,7 @@ impl App {
             fullscreen,
             focused
         );
-        s.log = StreamLog::new();
+        s.log = StreamLog::new(skipped);
         true
     }
 
@@ -726,12 +768,27 @@ impl App {
         self.beam.poll_airdrop();
         let Some(gfx) = self.gfx.as_mut() else { return };
         let Some(state) = self.egui_state.as_mut() else { return };
-        self.beam.monitor_size = gfx.window.current_monitor().map(|m| (m.size().width, m.size().height));
+        let monitor = gfx.window.current_monitor();
+        self.beam.monitor_size = monitor.as_ref().map(|m| (m.size().width, m.size().height));
 
+        // Wait for the screen first, then pick the picture: one that arrives
+        // during the wait still makes this refresh.
+        let Some(target) = gfx.acquire() else { return };
         let streaming = matches!(self.beam.screen, Screen::Streaming(_));
         let mut shown = None;
+        let mut paced = false;
         if let Screen::Streaming(stream) = &mut self.beam.screen {
-            if let Some(frame) = stream.session.take_frame() {
+            if stream.screen_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+                stream.screen_checked = Some(Instant::now());
+                let hz = monitor.as_ref().and_then(|m| m.refresh_rate_millihertz()).map(|mhz| mhz as f64 / 1000.0);
+                if hz != stream.screen_hz {
+                    log::info!("screen refreshes at {}", hz.map_or("an unknown rate".into(), |hz| format!("{hz:.1} Hz")));
+                    stream.screen_hz = hz;
+                }
+            }
+            let budget = stream.pacing_budget(self.beam.settings.low_latency, gfx.waits_for_screen());
+            paced = budget.is_some();
+            if let Some(frame) = stream.session.take_frame(budget) {
                 gfx.upload_video(&frame);
                 stream.first_frame = true;
                 shown = Some(frame.timing);
@@ -744,13 +801,20 @@ impl App {
         let out = self.egui.run(raw, |ctx| crate::ui::draw(ctx, &mut self.beam));
         state.handle_platform_output(&gfx.window, out.platform_output);
         let jobs = self.egui.tessellate(out.shapes, out.pixels_per_point);
-        gfx.render(&jobs, &out.textures_delta, out.pixels_per_point, streaming);
+        gfx.render(target, &jobs, &out.textures_delta, out.pixels_per_point, streaming);
         let acquire = gfx.last_acquire;
+        let mut more = false;
         if let Screen::Streaming(stream) = &mut self.beam.screen {
             if let Some(timing) = shown {
                 stream.session.frame_shown(timing);
                 stream.log.frames += 1;
+                let waited = timing.decoded.elapsed();
+                stream.log.waited += waited;
+                stream.log.longest_wait = stream.log.longest_wait.max(waited);
             }
+            // Paced, a picture still waiting goes up at the next refresh: drawing
+            // again now waits for the screen to take this one first.
+            more = paced && stream.session.frames_waiting();
             let took = draw_started.elapsed();
             if took > Duration::from_millis(150) {
                 log::warn!(
@@ -764,7 +828,7 @@ impl App {
         }
 
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
-        self.next_repaint = if delay.is_zero() {
+        self.next_repaint = if delay.is_zero() || more {
             gfx.window.request_redraw();
             None
         } else if delay < Duration::from_secs(60) {

@@ -101,9 +101,20 @@ Ctrl+, (Cmd+, on Mac) opens Settings: resolution, frame rate, bitrate, sound, lo
 **Picture quality.** By default Beam streams at your screen's resolution (never
 more than the host's own screen, up to 4K) and the host picks the bitrate for
 that size and frame rate: about 25 Mbps for 1080p60, 40 Mbps for 1440p60, up to
-80 Mbps for 4K. When the picture stops moving, the host re-sends it for a few
-more frames so detail lost during motion sharpens back up. You can pick a fixed
-resolution or bitrate in Settings, e.g. on a slow Wi-Fi network.
+80 Mbps for 4K. When the picture has been still for 50 ms, the host re-sends it
+for a few more frames so detail lost during motion sharpens back up. You can pick
+a fixed resolution or bitrate in Settings, e.g. on a slow Wi-Fi network.
+
+**Smoothness.** The host sends frames on a fixed clock at exactly the chosen
+frame rate (a stream even slightly faster than the viewer's screen forces it to
+drop frames). Wi-Fi delivers frames in bursts, so the Mac keeps a short queue
+and shows them in order, one per screen refresh, rather than only the newest
+(which threw away 10–20 frames a second at 120 fps). A frame that has waited
+more than one and a half frame times is skipped, which bounds the added delay;
+if the stream is faster than the screen, the Mac shows the newest frame only.
+"Lowest latency" in Settings turns the queue off. The Mac's log gives frames
+shown and skipped, the screen's refresh rate and the time from decoded to drawn;
+the stats overlay counts skipped frames.
 
 **Encoding.** A Windows host encodes on the GPU that shows the desktop, through
 Media Foundation: NVENC on NVIDIA, AMF on AMD, Quick Sync on Intel. The desktop

@@ -42,7 +42,7 @@ fn main() -> anyhow::Result<()> {
     let mut first: Option<Duration> = None;
     let mut size = (0, 0);
     while start.elapsed() < Duration::from_secs(6) {
-        if let Some(frame) = session.take_frame() {
+        if let Some(frame) = session.take_frame(None) {
             first.get_or_insert(start.elapsed());
             size = (frame.width, frame.height);
             // Sanity-check that the picture isn't empty: luma should vary.

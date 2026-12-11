@@ -3,6 +3,7 @@
 mod audio;
 pub mod discovery;
 pub mod gamepad;
+mod pacing;
 mod timing;
 mod video;
 #[cfg(target_os = "macos")]
@@ -77,6 +78,9 @@ pub struct Stats {
     pub lost_frames: u64,
     /// Lost packets rebuilt from repair data (hitches avoided).
     pub repaired_packets: u64,
+    /// Pictures decoded but never shown (too late, or the screen is slower
+    /// than the stream).
+    pub skipped_frames: u64,
     /// Hitches so far, by cause.
     pub hitches: HitchCounts,
     /// Recent frame-to-frame times, oldest first, for the timing graph.
@@ -87,7 +91,8 @@ struct Inner {
     session_id: u64,
     stop: AtomicBool,
     ended: Mutex<Option<String>>,
-    frame: Mutex<Option<DecodedFrame>>,
+    /// Decoded pictures waiting for the screen.
+    pictures: Mutex<pacing::Pictures<DecodedFrame>>,
     stats: Mutex<Stats>,
     control_tx: Sender<ClientMsg>,
     udp: UdpSocket,
@@ -211,7 +216,7 @@ impl Session {
             session_id: welcome.session_id,
             stop: AtomicBool::new(false),
             ended: Mutex::new(None),
-            frame: Mutex::new(None),
+            pictures: Mutex::new(pacing::Pictures::default()),
             stats: Mutex::new(Stats { width: welcome.width, height: welcome.height, ..Default::default() }),
             control_tx,
             udp: udp.try_clone().map_err(net)?,
@@ -243,9 +248,26 @@ impl Session {
         Ok(Session { welcome, inner, threads })
     }
 
-    /// The newest decoded picture since the last call, if any.
-    pub fn take_frame(&self) -> Option<DecodedFrame> {
-        self.inner.frame.lock().unwrap().take()
+    /// The decoded picture to show now, if any. Call it once the screen is
+    /// ready for a new picture (after acquiring the surface), not before.
+    ///
+    /// `budget` paces pictures: the oldest one waiting that hasn't waited
+    /// longer than that, so pictures that arrive together are shown one per
+    /// refresh instead of all but the newest being thrown away. While
+    /// [`Session::frames_waiting`], draw again at the next refresh.
+    /// Without a budget, the newest picture.
+    pub fn take_frame(&self, budget: Option<Duration>) -> Option<DecodedFrame> {
+        self.inner.pictures.lock().unwrap().take(Instant::now(), budget)
+    }
+
+    /// Whether decoded pictures are still waiting to be shown.
+    pub fn frames_waiting(&self) -> bool {
+        !self.inner.pictures.lock().unwrap().is_empty()
+    }
+
+    /// Pictures decoded but never shown, so far.
+    pub fn skipped_frames(&self) -> u64 {
+        self.inner.pictures.lock().unwrap().skipped
     }
 
     /// The host's address.
@@ -258,6 +280,8 @@ impl Session {
         let meter = self.inner.meter.lock().unwrap();
         s.hitches = meter.counts;
         s.frames = meter.samples.iter().copied().collect();
+        drop(meter);
+        s.skipped_frames = self.skipped_frames();
         s
     }
 
@@ -442,7 +466,7 @@ fn decode_loop(inner: &Inner, mut decoder: Decoder, frames: Receiver<EncodedFram
                     max_gap = max_gap.max(now - prev);
                 }
                 last_picture = Some(now);
-                *inner.frame.lock().unwrap() = Some(pic);
+                inner.pictures.lock().unwrap().push(now, pic);
                 (inner.waker)();
             }
             Ok(None) => {}

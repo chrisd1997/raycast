@@ -1,5 +1,12 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.4.10
+
+* **Smoother picture on a Mac.** Wi-Fi often delivers two frames at once. The Mac used to show only the newest at each screen refresh and throw the other away: at 120 fps that was 10–20 dropped frames a second, each a small stutter. It now shows them in order, one per refresh, and only skips a frame that is more than a frame and a half late. The stats overlay counts skipped frames. "Lowest latency" in Settings goes back to showing only the newest frame.
+* **The computer you stream from keeps exact time.** A 120 fps stream ran at about 123 fps, a little faster than a 120 Hz screen can show, so the Mac had to drop a few frames every second. Frames now go out on a fixed clock at exactly the chosen rate. It also stops sending repeat frames while the picture is moving (they arrived just before the next new frame and held it back).
+* The Mac's log now notes the screen's refresh rate, frames shown and skipped, and how long frames wait to be drawn.
+* Update **both** computers.
+
 ## What's new in 0.4.9
 
 * **Encoding on the graphics card (Windows).** The computer you stream from now encodes video on its graphics card: NVENC on NVIDIA, AMF on AMD, Quick Sync on Intel. The screen image never leaves the graphics card, and the processor stays free for the game. On an RTX 4090, 1440p at 120 fps takes about 4.5 ms per frame, so streams can hold 120 fps during gameplay; before, they dropped to about 80–90.

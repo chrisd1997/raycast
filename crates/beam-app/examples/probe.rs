@@ -61,7 +61,7 @@ fn main() -> anyhow::Result<()> {
             direction = -direction;
             next_move += Duration::from_millis(16);
         }
-        if session.take_frame().is_some() {
+        if session.take_frame(None).is_some() {
             frames += 1;
             if is_active && first_picture.is_none() {
                 first_picture = Some(now - phase_start);
