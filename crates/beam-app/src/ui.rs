@@ -418,7 +418,7 @@ fn host_card(ui: &mut Ui, entry: &HostEntry, width: f32) -> bool {
     let hovered = response.hovered();
     let fill = if hovered { theme::SURFACE_HOVER } else { theme::SURFACE };
     let stroke = if hovered { theme::ACCENT.gamma_multiply(0.6) } else { theme::BORDER };
-    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), fill, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink(18.0)).layout(Layout::top_down(Align::Min)));
     child.horizontal(|ui| {
         theme::icon_tile(ui, platform_glyph(entry.target.platform), theme::ACCENT, 40.0);
@@ -466,7 +466,7 @@ fn controllers_section(ui: &mut Ui, beam: &Beam) {
         for (i, name) in pads.iter().enumerate() {
             Frame::new()
                 .fill(theme::SURFACE)
-                .stroke(Stroke::new(1.0, theme::BORDER))
+                .stroke(Stroke::new(1.0_f32, theme::BORDER))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
@@ -500,7 +500,7 @@ fn update_card(ui: &mut Ui, beam: &mut Beam) {
     let mut install = false;
     Frame::new()
         .fill(theme::SURFACE)
-        .stroke(Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.55)))
+        .stroke(Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.55)))
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(Margin::same(18))
         .show(ui, |ui| {
@@ -599,7 +599,7 @@ fn center_card(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
 fn overlay_frame() -> Frame {
     Frame::new()
         .fill(Color32::from_rgba_unmultiplied(14, 16, 21, 225))
-        .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
+        .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(18)))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(14, 9))
 }
@@ -750,7 +750,7 @@ fn frame_graph(ui: &mut Ui, samples: &[beam_client::FrameSample]) {
     let max_ms = 100.0;
     let y_of = |ms: f32| rect.bottom() - ms.clamp(0.0, max_ms) / max_ms * rect.height();
     // One frame at 60 fps.
-    p.line_segment([pos2(rect.left(), y_of(16.7)), pos2(rect.right(), y_of(16.7))], Stroke::new(1.0, Color32::from_white_alpha(40)));
+    p.line_segment([pos2(rect.left(), y_of(16.7)), pos2(rect.right(), y_of(16.7))], Stroke::new(1.0_f32, Color32::from_white_alpha(40)));
     let bar = rect.width() / FRAME_HISTORY as f32;
     let start = FRAME_HISTORY.saturating_sub(samples.len());
     for (i, s) in samples.iter().enumerate() {
@@ -788,7 +788,7 @@ fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats,
     let (share_note, share_ready) = share_status(beam);
     let modal = egui::Modal::new(Id::new("stream-menu"))
         .backdrop_color(Color32::from_black_alpha(150))
-        .frame(Frame::new().fill(theme::RAISED).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(CornerRadius::same(18)).inner_margin(Margin::same(24)))
+        .frame(Frame::new().fill(theme::RAISED).stroke(Stroke::new(1.0_f32, theme::BORDER)).corner_radius(CornerRadius::same(18)).inner_margin(Margin::same(24)))
         .show(ctx, |ui| {
             ui.set_width(360.0);
             ui.horizontal(|ui| {
@@ -927,7 +927,7 @@ fn wide_button(ui: &mut Ui, kind: ButtonKind, label: &str, width: f32) -> egui::
 fn dialog_frame() -> Frame {
     Frame::new()
         .fill(theme::RAISED)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(18))
         .inner_margin(Margin::same(26))
 }

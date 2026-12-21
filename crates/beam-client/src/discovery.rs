@@ -39,7 +39,7 @@ impl Discovery {
     /// Hosts seen recently, sorted by name.
     pub fn hosts(&self) -> Vec<DiscoveredHost> {
         let mut v: Vec<_> = self.hosts.lock().unwrap().values().cloned().collect();
-        v.sort_by(|a, b| a.info.name.to_lowercase().cmp(&b.info.name.to_lowercase()));
+        v.sort_by_cached_key(|h| h.info.name.to_lowercase());
         v
     }
 }

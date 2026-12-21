@@ -62,7 +62,7 @@ pub fn install(ctx: &egui::Context) {
         v.dark_mode = true;
         v.panel_fill = BG;
         v.window_fill = RAISED;
-        v.window_stroke = Stroke::new(1.0, BORDER);
+        v.window_stroke = Stroke::new(1.0_f32, BORDER);
         v.window_corner_radius = CornerRadius::same(RADIUS);
         v.window_shadow = Shadow { offset: [0, 12], blur: 40, spread: 0, color: Color32::from_black_alpha(140) };
         v.popup_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(120) };
@@ -70,30 +70,30 @@ pub fn install(ctx: &egui::Context) {
         v.faint_bg_color = SURFACE;
         v.hyperlink_color = ACCENT_HOVER;
         v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
-        v.selection.stroke = Stroke::new(1.0, ACCENT_HOVER);
-        v.text_cursor.stroke = Stroke::new(2.0, ACCENT_HOVER);
+        v.selection.stroke = Stroke::new(1.0_f32, ACCENT_HOVER);
+        v.text_cursor.stroke = Stroke::new(2.0_f32, ACCENT_HOVER);
         let r = CornerRadius::same(9);
         let w = &mut v.widgets;
         w.noninteractive.bg_fill = SURFACE;
         w.noninteractive.weak_bg_fill = SURFACE;
-        w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-        w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+        w.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
         w.noninteractive.corner_radius = r;
         w.inactive.bg_fill = Color32::from_rgb(36, 42, 54);
         w.inactive.weak_bg_fill = Color32::from_rgb(36, 42, 54);
         w.inactive.bg_stroke = Stroke::NONE;
-        w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+        w.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
         w.inactive.corner_radius = r;
         w.hovered.bg_fill = Color32::from_rgb(46, 54, 69);
         w.hovered.weak_bg_fill = Color32::from_rgb(46, 54, 69);
         w.hovered.bg_stroke = Stroke::NONE;
-        w.hovered.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+        w.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
         w.hovered.corner_radius = r;
         w.hovered.expansion = 0.0;
         w.active.bg_fill = Color32::from_rgb(56, 65, 83);
         w.active.weak_bg_fill = Color32::from_rgb(56, 65, 83);
         w.active.bg_stroke = Stroke::NONE;
-        w.active.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+        w.active.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
         w.active.corner_radius = r;
         w.active.expansion = 0.0;
         w.open = w.active;
@@ -169,7 +169,7 @@ pub fn focus_ring(ui: &Ui, response: &Response, radius: u8) {
         ui.painter().rect_stroke(
             response.rect.expand(2.5),
             CornerRadius::same(radius.saturating_add(3)),
-            Stroke::new(2.0, ACCENT_HOVER),
+            Stroke::new(2.0_f32, ACCENT_HOVER),
             StrokeKind::Outside,
         );
     }
@@ -178,7 +178,7 @@ pub fn focus_ring(ui: &Ui, response: &Response, radius: u8) {
 pub fn card() -> Frame {
     Frame::new()
         .fill(SURFACE)
-        .stroke(Stroke::new(1.0, BORDER))
+        .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(Margin::same(20))
 }
@@ -243,7 +243,7 @@ pub fn button_sized(ui: &mut Ui, kind: ButtonKind, label: &str, min_width: f32) 
         ButtonKind::Ghost => (
             if hovered { Color32::from_white_alpha(14) } else { Color32::TRANSPARENT },
             if hovered { TEXT } else { TEXT_DIM },
-            Stroke::new(1.0, BORDER),
+            Stroke::new(1.0_f32, BORDER),
         ),
     };
     let fill = if pressed { fill.gamma_multiply(0.85) } else { fill };
@@ -259,7 +259,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     let mut changed = false;
     Frame::new()
         .fill(Color32::from_rgb(14, 17, 22))
-        .stroke(Stroke::new(1.0, BORDER))
+        .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(3))
         .show(ui, |ui| {
@@ -312,7 +312,7 @@ pub fn close_button(ui: &mut Ui) -> Response {
     let color = if hovered { TEXT } else { TEXT_DIM };
     let r = 4.0;
     let c = rect.center();
-    let stroke = Stroke::new(1.6, color);
+    let stroke = Stroke::new(1.6_f32, color);
     ui.painter().line_segment([c + vec2(-r, -r), c + vec2(r, r)], stroke);
     ui.painter().line_segment([c + vec2(-r, r), c + vec2(r, -r)], stroke);
     focus_ring(ui, &response, 11);

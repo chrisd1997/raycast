@@ -22,7 +22,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install NASM
@@ -37,7 +37,7 @@ jobs:
       - name: Build
         shell: pwsh
         run: ./scripts/build-release.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: windows
           path: dist/Beam-Windows-x64.zip
@@ -51,7 +51,7 @@ jobs:
     env:
       HAVE_SIGNING_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -117,7 +117,7 @@ jobs:
           for fw in ScreenCaptureKit CoreAudio; do
             echo "$weak" | grep -q "$fw.framework" || echo "::warning::$fw is not weak-linked; Beam may not open on older macOS"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: macos
           path: dist/Beam-macOS.zip
@@ -128,8 +128,8 @@ jobs:
     needs: [windows, macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           merge-multiple: true

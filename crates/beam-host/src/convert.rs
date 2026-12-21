@@ -132,7 +132,7 @@ fn convert_scaled(src: &[u8], src_w: usize, src_h: usize, stride: usize, dst: &m
                         let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
                         for sy in sy0..sy1 {
                             let row = &src[sy * stride + sx0 * 4..sy * stride + sx1 * 4];
-                            for p in row.chunks_exact(4) {
+                            for p in row.as_chunks::<4>().0 {
                                 b += p[0] as u32;
                                 g += p[1] as u32;
                                 r += p[2] as u32;

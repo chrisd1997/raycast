@@ -501,11 +501,11 @@ mod tests {
             let mut run = |enc: &mut GpuEncoder, frames: usize| -> f64 {
                 let mut sizes = Vec::new();
                 for _ in 0..frames {
-                    for chunk in bgra.chunks_exact_mut(8) {
+                    for chunk in bgra.as_chunks_mut::<8>().0 {
                         rng ^= rng << 13;
                         rng ^= rng >> 7;
                         rng ^= rng << 17;
-                        chunk.copy_from_slice(&rng.to_le_bytes());
+                        *chunk = rng.to_le_bytes();
                     }
                     context.UpdateSubresource(&source, 0, None, bgra.as_ptr().cast(), w * 4, 0);
                     enc.convert(&source).unwrap();

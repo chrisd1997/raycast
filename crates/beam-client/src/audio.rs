@@ -29,8 +29,8 @@ impl Jitter {
     }
 
     fn push(&mut self, pcm: &[u8]) {
-        for s in pcm.chunks_exact(2) {
-            self.samples.push_back(i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0);
+        for s in pcm.as_chunks::<2>().0 {
+            self.samples.push_back(i16::from_le_bytes(*s) as f32 / 32768.0);
         }
         if self.frames() > self.max_frames {
             let drop = (self.frames() - self.target_frames) * 2;

@@ -104,7 +104,7 @@ fn render(size: u32, style: &Style) -> Pixmap {
         m.fill_path(&body, FillRule::Winding, true, Transform::from_translate(0.0, bw * 0.02));
         let mut alpha: Vec<f32> = m.data().iter().map(|&a| a as f32 / 255.0).collect();
         blur(&mut alpha, size as usize, size as usize, ((bw * 0.025) as usize).max(1));
-        for (px, a) in pm.data_mut().chunks_exact_mut(4).zip(alpha) {
+        for (px, a) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(alpha) {
             px[3] = (a * 0.35 * 255.0) as u8; // black, premultiplied: rgb stays 0
         }
     }
