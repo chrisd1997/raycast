@@ -44,7 +44,10 @@ jobs:
           if-no-files-found: error
 
   macos:
-    runs-on: macos-latest
+    # GitHub's Apple Silicon runners are short of capacity: jobs waited 15 min
+    # and were dropped ("not acquired by Runner"). The Intel ones aren't, and
+    # build the same universal app (the arm64 half is cross-compiled).
+    runs-on: macos-15-intel
     env:
       HAVE_SIGNING_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
     steps:
