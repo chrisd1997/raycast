@@ -45,6 +45,11 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.191"
+# Setting the Metal layer's colour space (gfx.rs)
+objc2 = "0.6.5"
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-quartz-core = "0.3.2"
 
 [dev-dependencies]
 tiny-skia = "0.11"

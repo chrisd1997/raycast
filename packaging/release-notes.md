@@ -1,5 +1,12 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.4.13
+
+* **Sharper picture when it's resized.** A stream is rarely shown pixel for pixel: in a window it's shrunk, and on a larger screen it's enlarged, which used to soften fine detail. Beam now scales the picture's brightness, where the detail is, with a sharp bicubic filter (Catmull-Rom) instead of a plain blend of neighbouring pixels. At exactly the stream's size every pixel shows as sent.
+* **Accurate colours on a Mac.** Beam didn't tell macOS which colours the picture uses, so on a MacBook's wide-gamut screen games looked more saturated than on the PC. Colours are now matched to the display. Beam's own screens look slightly calmer for the same reason.
+* Measured, not changed: the graphics card encoder's quality presets. On an RTX 4090 the best one doubles the encode time for a difference too small to see, so Beam keeps the default. The next big step for picture quality is H.265 (HEVC).
+* Update the computer you stream **to** (the Mac). Updating both is fine too.
+
 ## What's new in 0.4.12
 
 * **Sharper picture when a game runs below the stream's frame rate.** The graphics card's encoder splits the bitrate evenly across the stream's frame rate. A game running at 35 fps in a 120 fps stream used only about a third of the bitrate you set, and looked blurry. The computer you stream from now raises the encoder's bitrate to match the frames that actually arrive (up to 4× and 240 Mbps), and lowers it again as soon as they speed up.

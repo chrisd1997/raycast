@@ -48,6 +48,11 @@ pub struct GpuEncoder {
     epoch: Instant,
 }
 
+/// The encoder's quality-versus-speed setting for streams (see `with_quality`).
+/// The default: on an RTX 4090 at 1440p (gpu_encode_speed), 67-100 doubles
+/// the encode time (3.7 -> 7.0 ms) for 0.1-0.3 dB of PSNR, which nobody sees.
+const QUALITY: Option<u32> = None;
+
 // Only used from the capture thread; Media Foundation's own threads are protected
 // by the device's multithread lock.
 unsafe impl Send for GpuEncoder {}
@@ -62,6 +67,22 @@ impl GpuEncoder {
         size: (u32, u32),
         fps: u32,
         bitrate_kbps: u32,
+    ) -> Result<Self> {
+        Self::with_quality(device, context, adapter, source_size, size, fps, bitrate_kbps, QUALITY)
+    }
+
+    /// Like [`GpuEncoder::new`], with Media Foundation's quality-versus-speed
+    /// setting (0 fastest, 100 best; `None` leaves the encoder's default).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_quality(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        adapter: LUID,
+        source_size: (u32, u32),
+        size: (u32, u32),
+        fps: u32,
+        bitrate_kbps: u32,
+        quality: Option<u32>,
     ) -> Result<Self> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -144,6 +165,9 @@ impl GpuEncoder {
             set(&CODECAPI_AVLowLatencyMode, VARIANT::from(true), "low latency");
             set(&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32), "B-frames");
             set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps.saturating_mul(3600)), "keyframe interval");
+            if let Some(q) = quality {
+                set(&CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(q), "quality");
+            }
 
             let output = video_type(&MFVideoFormat_H264, size, fps)?;
             output.SetUINT32(&MF_MT_AVG_BITRATE, bps)?;
@@ -550,7 +574,7 @@ mod tests {
         use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
         use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 
-        let (w, h, fps, kbps) = (2560u32, 1440u32, 120u32, 70_000u32);
+        let (w, h, fps) = (2560u32, 1440u32, 120u32);
         let (wu, hu) = (w as usize, h as usize);
         // Grey value noise in three octaves, 1.5x the picture so the camera can move.
         let (tw, th) = (wu * 3 / 2, hu * 3 / 2);
@@ -597,14 +621,19 @@ mod tests {
             let mut source = None;
             device.CreateTexture2D(&desc, None, Some(&mut source)).unwrap();
             let source = source.unwrap();
-            let mut enc = GpuEncoder::new(&device, &context, luid, (w, h), (w, h), fps, kbps).unwrap();
-            println!("{}: {w}x{h} at {fps} fps, {kbps} kbps", enc.name);
+            // Heavy grain at a high bitrate (every frame is new noise), and
+            // detailed textures with light grain at a tighter one, where
+            // finding motion matters more.
+            for (scene, kbps, grain_amount) in [("heavy grain", 70_000u32, 24.0f32), ("detail", 25_000, 4.0)] {
+            for quality in [None, Some(0), Some(33), Some(50), Some(67), Some(100)] {
+            let mut enc = GpuEncoder::with_quality(&device, &context, luid, (w, h), (w, h), fps, kbps, quality).unwrap();
+            println!("{} ({scene}): {w}x{h} at {fps} fps, {kbps} kbps, quality {quality:?}", enc.name);
 
             let mut dec = openh264::decoder::Decoder::new().unwrap();
             let mut bgra = vec![0u8; wu * hu * 4];
             let mut reference = I420::new(wu, hu);
             let (mut times, mut bytes, mut psnrs) = (Vec::new(), 0usize, Vec::new());
-            let frames = 240;
+            let frames = 180;
             for n in 0..frames {
                 // Pan by a few pixels a frame, like a turning camera.
                 let (ox, oy) = (n * 5 % (tw - wu), n * 2 % (th - hu));
@@ -612,7 +641,7 @@ mod tests {
                     let row = &tex[(y + oy) * tw + ox..][..wu];
                     for (x, &v) in row.iter().enumerate() {
                         // Film grain that changes every frame, as in many games.
-                        let grain = (hash(x, y, n + 7) * 24.0) as u8;
+                        let grain = (hash(x, y, n + 7) * grain_amount) as u8;
                         let v = v.saturating_add(grain);
                         let p = &mut bgra[(y * wu + x) * 4..][..4];
                         p.copy_from_slice(&[v, v.saturating_add(20), v.saturating_sub(10), 255]);
@@ -656,7 +685,9 @@ mod tests {
             let p99 = times[times.len() * 99 / 100].as_secs_f64() * 1000.0;
             let mbps = bytes as f64 * 8.0 / (frames as f64 / fps as f64) / 1e6;
             let psnr = psnrs.iter().sum::<f64>() / psnrs.len().max(1) as f64;
-            println!("convert + encode: {avg:.2} ms average, {p99:.2} ms 99th percentile; {mbps:.1} Mbps; Y PSNR {psnr:.1} dB");
+            println!("  convert + encode: {avg:.2} ms average, {p99:.2} ms 99th percentile; {mbps:.1} Mbps; Y PSNR {psnr:.2} dB");
+            }
+            }
         }
     }
 }

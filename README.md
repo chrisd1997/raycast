@@ -135,6 +135,9 @@ intervals and raises the encoder's bitrate to match, up to 4x and 240 Mbps
 speed up. The host log's 5-second line shows the rate in use.
 `cargo test --release -p beam-host gpu_bitrate_change -- --ignored --nocapture`
 checks that the GPU's encoder takes the change mid-stream (NVENC: yes).
+The encoder's quality-versus-speed setting stays at its default: on an RTX 4090
+at 1440p, its best setting doubles the encode time (3.7 to 7.0 ms) for 0.1 to
+0.3 dB of PSNR (`gpu_encode_speed` sweeps it).
 
 **Frame generation.** Desktop Duplication only sees frames that Windows'
 compositor puts together. A full-screen game can flip straight to the display
@@ -154,7 +157,13 @@ borderless or windowed full screen in games.
 media engine, a millisecond or two per frame); Windows decodes with OpenH264 on
 the CPU. If hardware decoding fails, Beam switches to software for the rest of
 the session; `BEAM_SOFTWARE_DECODE=1` forces software, for comparison. The stats
-overlay shows which is in use. The host sends frames from their own thread, so
+overlay shows which is in use. The picture is rarely shown pixel for pixel (a
+window, or a screen of another size), so brightness, where the detail is, is
+scaled with Catmull-Rom, a sharp bicubic filter, instead of bilinear; colour
+(half size) stays bilinear. `cargo test -p beam-app gfx` renders through the
+shader off screen and checks both. On a Mac the picture is tagged sRGB, so
+macOS converts it for wide-gamut (P3) screens rather than showing sRGB colours
+oversaturated. The host sends frames from their own thread, so
 pacing one frame out doesn't delay encoding the next, and its log gives the
 time per frame spent reading the screen and encoding.
 

@@ -241,7 +241,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "beam-app"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "anyhow",
  "beam-client",
@@ -257,6 +257,10 @@ dependencies = [
  "gethostname",
  "libc",
  "log",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-quartz-core 0.3.2",
  "pollster",
  "rand",
  "serde",
@@ -272,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "beam-client"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "anyhow",
  "beam-proto",
@@ -292,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "beam-host"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "anyhow",
  "beam-proto",
@@ -319,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "beam-proto"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "libc",
  "log",
@@ -2154,7 +2158,7 @@ dependencies = [
  "objc2-core-data",
  "objc2-core-image",
  "objc2-foundation 0.2.2",
- "objc2-quartz-core",
+ "objc2-quartz-core 0.2.2",
 ]
 
 [[package]]
@@ -2451,6 +2455,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-quartz-core"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+]
+
+[[package]]
 name = "objc2-screen-capture-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2494,7 +2515,7 @@ dependencies = [
  "objc2-core-location",
  "objc2-foundation 0.2.2",
  "objc2-link-presentation",
- "objc2-quartz-core",
+ "objc2-quartz-core 0.2.2",
  "objc2-symbols",
  "objc2-uniform-type-identifiers 0.2.2",
  "objc2-user-notifications",

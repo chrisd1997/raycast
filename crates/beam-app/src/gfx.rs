@@ -51,6 +51,8 @@ impl Gfx {
             }
         }
         let (surface, adapter) = found.context("no compatible graphics adapter")?;
+        #[cfg(target_os = "macos")]
+        use_srgb_colors(&window);
         log::info!("graphics: {:?}", adapter.get_info());
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("beam"),
@@ -214,6 +216,50 @@ impl Gfx {
     }
 }
 
+/// Tells macOS the picture is sRGB, as games, the stream and Beam's own
+/// colours are, so it converts them for the display. wgpu 27 leaves its Metal
+/// layer's colour space unset, which means "no colour matching": on a
+/// wide-gamut (P3) MacBook screen, colours came out more saturated than on
+/// the PC. wgpu puts that layer under the window's view when the surface is
+/// made, so this runs right after.
+#[cfg(target_os = "macos")]
+fn use_srgb_colors(window: &Window) {
+    use egui_winit::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::msg_send;
+    use objc2_core_graphics::{CGColorSpace, kCGColorSpaceSRGB};
+    use objc2_quartz_core::{CALayer, CAMetalLayer};
+
+    let Ok(handle) = window.window_handle() else { return };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else { return };
+    // SAFETY: winit's NSView, used on the main thread that owns the window.
+    let root: Option<Retained<CALayer>> = unsafe {
+        let view: &AnyObject = appkit.ns_view.cast().as_ref();
+        msg_send![view, layer]
+    };
+    let Some(root) = root else { return };
+    let Some(srgb) = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })) else { return };
+    let mut layers = vec![root.clone()];
+    // SAFETY: read on the main thread, where only this and wgpu (already done)
+    // touch the view's layers.
+    if let Some(sublayers) = unsafe { root.sublayers() } {
+        layers.extend(sublayers.iter());
+    }
+    let mut set = 0;
+    for layer in layers {
+        if let Ok(metal) = layer.downcast::<CAMetalLayer>() {
+            metal.setColorspace(Some(&srgb));
+            set += 1;
+        }
+    }
+    if set == 0 {
+        log::warn!("found no Metal layer to set the colour space of; colours may look oversaturated");
+    } else {
+        log::info!("showing colours as sRGB, matched to this display");
+    }
+}
+
 struct Planes {
     size: (u32, u32),
     /// NV12 (one interleaved colour plane) rather than I420 (two).
@@ -263,17 +309,47 @@ fn to_rgb(y_raw: f32, u_raw: f32, v_raw: f32) -> vec4<f32> {
     return vec4(clamp(rgb, vec3(0.0), vec3(1.0)), 1.0);
 }
 
+// Catmull-Rom (a sharp bicubic) for brightness, where the detail is: the
+// picture is rarely shown pixel for pixel, and bilinear filtering softens it
+// when enlarged or shrunk. Nine bilinear reads stand in for its 16 taps; at
+// 1:1 it returns each pixel exactly. Colour (half size) stays bilinear.
+fn sharp(tex: texture_2d<f32>, uv: vec2<f32>) -> f32 {
+    let size = vec2<f32>(textureDimensions(tex));
+    let pos = uv * size;
+    let t1 = floor(pos - 0.5) + 0.5;
+    let f = pos - t1;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let t0 = (t1 - 1.0) / size;
+    let t3 = (t1 + 2.0) / size;
+    let t12 = (t1 + w2 / w12) / size;
+    var r = 0.0;
+    r += textureSampleLevel(tex, samp, vec2(t0.x, t0.y), 0.0).r * w0.x * w0.y;
+    r += textureSampleLevel(tex, samp, vec2(t12.x, t0.y), 0.0).r * w12.x * w0.y;
+    r += textureSampleLevel(tex, samp, vec2(t3.x, t0.y), 0.0).r * w3.x * w0.y;
+    r += textureSampleLevel(tex, samp, vec2(t0.x, t12.y), 0.0).r * w0.x * w12.y;
+    r += textureSampleLevel(tex, samp, vec2(t12.x, t12.y), 0.0).r * w12.x * w12.y;
+    r += textureSampleLevel(tex, samp, vec2(t3.x, t12.y), 0.0).r * w3.x * w12.y;
+    r += textureSampleLevel(tex, samp, vec2(t0.x, t3.y), 0.0).r * w0.x * w3.y;
+    r += textureSampleLevel(tex, samp, vec2(t12.x, t3.y), 0.0).r * w12.x * w3.y;
+    r += textureSampleLevel(tex, samp, vec2(t3.x, t3.y), 0.0).r * w3.x * w3.y;
+    return r;
+}
+
 // I420: U and V in their own planes (software decoding).
 @fragment
 fn fs_i420(in: VsOut) -> @location(0) vec4<f32> {
-    let y = textureSample(tex_y, samp, in.uv).r;
+    let y = sharp(tex_y, in.uv);
     return to_rgb(y, textureSample(tex_u, samp, in.uv).r, textureSample(tex_v, samp, in.uv).r);
 }
 
 // NV12: U and V interleaved in one two-channel plane (hardware decoding).
 @fragment
 fn fs_nv12(in: VsOut) -> @location(0) vec4<f32> {
-    let y = textureSample(tex_y, samp, in.uv).r;
+    let y = sharp(tex_y, in.uv);
     let c = textureSample(tex_u, samp, in.uv).rg;
     return to_rgb(y, c.r, c.g);
 }
@@ -427,5 +503,106 @@ impl VideoRenderer {
         pass.set_pipeline(if p.nv12 { &self.nv12 } else { &self.i420 });
         pass.set_bind_group(0, &p.bind, &[]);
         pass.draw(0..4, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Renders a grey NV12 picture (neutral colour) through the video shader
+    /// at `out` size, off screen, and returns each output pixel's red value.
+    /// None without a GPU.
+    fn render(width: u32, height: u32, y: Vec<u8>, out: (u32, u32)) -> Option<Vec<u8>> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut video = VideoRenderer::new(&device, format);
+        let now = Instant::now();
+        let timing = beam_client::FrameTiming { capture_us: 0, first_packet: now, received: now, decoded: now, after_loss: false };
+        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+        let chroma = Chroma::Interleaved(vec![128; (cw * ch * 2) as usize]);
+        video.upload(&device, &queue, &DecodedFrame { width, height, y, chroma, timing });
+
+        let extent = wgpu::Extent3d { width: out.0, height: out.1, depth_or_array_layers: 1 };
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                })
+                .forget_lifetime();
+            video.draw(&mut pass, out.0, out.1);
+        }
+        let row = (out.0 * 4).div_ceil(256) * 256;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (row * out.1) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+            },
+            extent,
+        );
+        queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let data = buffer.slice(..).get_mapped_range();
+        Some((0..out.1).flat_map(|r| (0..out.0).map(move |c| (r, c))).map(|(r, c)| data[(r * row + c * 4) as usize]).collect())
+    }
+
+    /// Limited-range brightness as the shader shows it, 0-255.
+    fn shown(y: u8) -> f32 {
+        ((y as f32 - 16.0) * 255.0 / 219.0).clamp(0.0, 255.0)
+    }
+
+    #[test]
+    fn one_to_one_shows_every_pixel_exactly() {
+        let (w, h) = (16u32, 8u32);
+        let y: Vec<u8> = (0..w * h).map(|i| 16 + ((i % w) * 37 + (i / w) * 11) as u8 % 220).collect();
+        let Some(out) = render(w, h, y.clone(), (w, h)) else { return eprintln!("no GPU, skipped") };
+        for (i, (&o, &v)) in out.iter().zip(&y).enumerate() {
+            assert!((o as f32 - shown(v)).abs() <= 2.0, "pixel {i}: {o} for {}", shown(v));
+        }
+    }
+
+    #[test]
+    fn enlarging_keeps_edges_sharp() {
+        // Dark left half, bright right half, shown at twice the size. Next
+        // to the edge, bilinear gives 25% / 75% of the way; Catmull-Rom
+        // about 20% / 80%.
+        let (w, h) = (32u32, 16u32);
+        let y: Vec<u8> = (0..w * h).map(|i| if i % w < 16 { 16 } else { 235 }).collect();
+        let Some(out) = render(w, h, y, (w * 2, h * 2)) else { return eprintln!("no GPU, skipped") };
+        let row = &out[(h as usize) * (w as usize * 2)..][..w as usize * 2];
+        assert!(row[0] <= 1 && row[63] >= 254, "{row:?}");
+        assert!(row[31] < 58, "just before the edge: {} (bilinear: 64)", row[31]);
+        assert!(row[32] > 197, "just after the edge: {} (bilinear: 191)", row[32]);
     }
 }
