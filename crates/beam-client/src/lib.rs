@@ -6,6 +6,8 @@ pub mod gamepad;
 mod pacing;
 mod timing;
 mod video;
+#[cfg(windows)]
+mod mf;
 #[cfg(target_os = "macos")]
 mod vt;
 
@@ -229,14 +231,13 @@ impl Session {
             rumble: Box::new(rumble),
         });
 
-        let decoder = Decoder::new().map_err(|e| ConnectError::Protocol(e.to_string()))?;
         let (frames_tx, frames_rx) = bounded::<EncodedFrame>(16);
         let mut threads = Vec::new();
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new().name(name.into()).spawn(f).expect("spawning thread")
         };
         let i = inner.clone();
-        threads.push(spawn("beam-decode", Box::new(move || decode_loop(&i, decoder, frames_rx))));
+        threads.push(spawn("beam-decode", Box::new(move || decode_loop(&i, frames_rx))));
         let i = inner.clone();
         threads.push(spawn("beam-media", Box::new(move || media_loop(&i, udp, frames_tx, audio))));
         let i = inner.clone();
@@ -450,7 +451,15 @@ fn media_loop(inner: &Inner, udp: UdpSocket, frames: Sender<EncodedFrame>, audio
     }
 }
 
-fn decode_loop(inner: &Inner, mut decoder: Decoder, frames: Receiver<EncodedFrame>) {
+fn decode_loop(inner: &Inner, frames: Receiver<EncodedFrame>) {
+    // Made here: Media Foundation's decoder belongs to the thread that creates it.
+    let mut decoder = match Decoder::new() {
+        Ok(d) => d,
+        Err(e) => {
+            inner.end(format!("Can't decode the video: {e}"));
+            return;
+        }
+    };
     let mut window = Instant::now();
     let mut decoded = 0u32;
     let mut decode_time = Duration::ZERO;

@@ -275,14 +275,28 @@ pub enum Chroma {
     Interleaved(Vec<u8>),
 }
 
+/// What a hardware decoder reports when a frame doesn't decode.
+#[cfg(any(target_os = "macos", windows))]
+pub enum HwError {
+    /// No parameter sets seen yet; decoding starts at the next keyframe.
+    NeedKeyframe,
+    Failed(String),
+}
+
+#[cfg(target_os = "macos")]
+type HardwareDecoder = crate::vt::VtDecoder;
+#[cfg(windows)]
+type HardwareDecoder = crate::mf::MfDecoder;
+
 /// Decodes H.264: in hardware where the system offers it (VideoToolbox on a
-/// Mac), otherwise with OpenH264. Hardware decoding that keeps failing falls
-/// back to software for the rest of the session.
+/// Mac, Media Foundation on Windows), otherwise with OpenH264. Hardware
+/// decoding that keeps failing falls back to software for the rest of the
+/// session. Create it on the thread that decodes.
 pub struct Decoder {
-    #[cfg(target_os = "macos")]
-    hardware: Option<crate::vt::VtDecoder>,
+    #[cfg(any(target_os = "macos", windows))]
+    hardware: Option<HardwareDecoder>,
     /// Hardware errors in a row; a few mean it isn't going to work.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     hardware_errors: u32,
     #[cfg(feature = "openh264")]
     software: Option<openh264::decoder::Decoder>,
@@ -293,9 +307,9 @@ impl Decoder {
     pub fn new() -> anyhow::Result<Self> {
         Ok(Decoder {
             // BEAM_SOFTWARE_DECODE=1 compares against software decoding.
-            #[cfg(target_os = "macos")]
-            hardware: std::env::var_os("BEAM_SOFTWARE_DECODE").is_none().then(crate::vt::VtDecoder::new),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
+            hardware: if std::env::var_os("BEAM_SOFTWARE_DECODE").is_some() { None } else { hardware_decoder() },
+            #[cfg(any(target_os = "macos", windows))]
             hardware_errors: 0,
             #[cfg(feature = "openh264")]
             software: None,
@@ -305,9 +319,9 @@ impl Decoder {
 
     /// "hardware" or "software": what decoded the last picture.
     pub fn kind(&self) -> &'static str {
-        #[cfg(target_os = "macos")]
-        if self.hardware.is_some() {
-            return "hardware";
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(hw) = &self.hardware {
+            return hw.kind();
         }
         "software"
     }
@@ -315,20 +329,19 @@ impl Decoder {
     /// Decodes one access unit. `Ok(None)` means no picture came out yet. An error
     /// means the stream must restart from a keyframe.
     pub fn decode(&mut self, data: &[u8], timing: FrameTiming) -> anyhow::Result<Option<DecodedFrame>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if let Some(hw) = self.hardware.as_mut() {
-            use crate::vt::VtError;
             match hw.decode(data, timing) {
                 Ok(picture) => {
                     self.hardware_errors = 0;
                     if picture.is_some() && !self.announced {
                         self.announced = true;
-                        log::info!("decoding video in hardware (VideoToolbox)");
+                        log::info!("decoding video {}", hw.describe());
                     }
                     return Ok(picture);
                 }
-                Err(VtError::NeedKeyframe) => anyhow::bail!("waiting for a keyframe"),
-                Err(VtError::Failed(e)) => {
+                Err(HwError::NeedKeyframe) => anyhow::bail!("waiting for a keyframe"),
+                Err(HwError::Failed(e)) => {
                     self.hardware_errors += 1;
                     if self.hardware_errors < 3 {
                         anyhow::bail!("hardware decoding: {e}");
@@ -380,8 +393,20 @@ impl Decoder {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn hardware_decoder() -> Option<HardwareDecoder> {
+    Some(crate::vt::VtDecoder::new())
+}
+
+#[cfg(windows)]
+fn hardware_decoder() -> Option<HardwareDecoder> {
+    crate::mf::MfDecoder::new()
+        .inspect_err(|e| log::warn!("no hardware video decoding ({e}); decoding in software"))
+        .ok()
+}
+
 /// The NAL units of an Annex B stream, without their start codes.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub(crate) fn nal_units(data: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut i = 0;

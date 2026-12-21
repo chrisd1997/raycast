@@ -154,10 +154,18 @@ unaffected. Exclusive full screen bypasses the compositor entirely, so use
 borderless or windowed full screen in games.
 
 **Decoding.** A Mac decodes the stream in hardware with VideoToolbox (Apple's
-media engine, a millisecond or two per frame); Windows decodes with OpenH264 on
-the CPU. If hardware decoding fails, Beam switches to software for the rest of
-the session; `BEAM_SOFTWARE_DECODE=1` forces software, for comparison. The stats
-overlay shows which is in use. The picture is rarely shown pixel for pixel (a
+media engine, a millisecond or two per frame). Windows decodes with Media
+Foundation's H.264 decoder on the GPU's video engine (NVDEC, VCN or Quick Sync;
+about 7 ms per 100 Mbps 1440p frame on an RTX 4090, copy to the CPU included,
+against 43 ms for OpenH264, which manages about 24 fps of such a stream). Where
+the GPU can't, that decoder runs on the CPU; on Windows N without the Media
+Feature Pack, Beam uses OpenH264. If hardware decoding fails, Beam switches to
+software for the rest of the session; `BEAM_SOFTWARE_DECODE=1` forces software,
+for comparison. The stats overlay shows which is in use. To compare both on
+real GPU-encoded streams: `BEAM_SAVE_STREAMS=<dir> cargo test --release -p
+beam-host software_decode_speed -- --ignored`, then `BEAM_STREAMS=<dir> cargo
+test --release -p beam-client decode_speed -- --ignored --nocapture` (it also
+checks that the pictures are identical). The picture is rarely shown pixel for pixel (a
 window, or a screen of another size), so brightness, where the detail is, is
 scaled with Catmull-Rom, a sharp bicubic filter, instead of bilinear; colour
 (half size) stays bilinear. `cargo test -p beam-app gfx` renders through the
@@ -169,6 +177,14 @@ time per frame spent reading the screen and encoding.
 
 Measure the encoder: `cargo test --release -p beam-host quality_sweep -- --ignored --nocapture`
 prints speed and picture quality (PSNR) on game-like content.
+
+**Sound.** Both ends follow the default output device: when a device stops
+working mid-stream (a headset turned off, a monitor's speakers asleep) or
+another becomes the default, capture and playback reopen on the current one
+within a second. Glitches (WASAPI loopback reports one after every silence) are
+not failures. The host keeps the sample rate the stream started with,
+resampling a device with another rate, and mixes 5.1 and 7.1 down to stereo so
+the centre channel (dialogue) isn't lost.
 
 **App icon.** Drawn in code: `cargo run -p beam-app --example make_icons` regenerates
 `packaging/macos/AppIcon.icns`, `packaging/windows/beam.ico` (embedded in `beam.exe`)
@@ -182,7 +198,7 @@ case (it would loop back), and so is sound (endless echo).
 ```
  host                                                        client
  ─────────────────────────────────────────                   ───────────────────────────────────────
- DXGI Desktop Duplication / ScreenCaptureKit                 UDP receive → reassemble → decode (VideoToolbox / OpenH264)
+ DXGI Desktop Duplication / ScreenCaptureKit                 UDP receive → reassemble → decode (VideoToolbox / Media Foundation / OpenH264)
    → BGRA→I420 (+scaling, parallel)                            → wgpu (YUV→RGB shader) + egui UI
    → OpenH264 (multi-slice, multi-thread)  ── UDP 47900 ──▶
  WASAPI / Core Audio loopback → PCM        ── UDP 47900 ──▶  jitter buffer → resample → cpal
@@ -246,6 +262,6 @@ then `cargo check --target aarch64-apple-darwin -p beam-app --no-default-feature
 
 ## Not done yet
 
-* **Hardware encoding on a Mac host** (VideoToolbox) and **hardware decoding on Windows clients** (D3D11VA). Windows hosts already encode on the GPU and Mac clients decode in hardware.
+* **Hardware encoding on a Mac host** (VideoToolbox). Windows hosts encode on the GPU, and both Windows and Mac clients decode in hardware.
 * **Encryption.** Traffic is not encrypted and the PIN is sent in clear, so use Beam only on networks you trust. Pairing keys + encrypted transport (e.g. QUIC/TLS) are planned.
 * Multi-monitor selection, HDR, absolute mouse mode, "⌘ as Ctrl" for Mac→PC, signed installers/app bundle.

@@ -6,7 +6,7 @@
 //! prefixed by its length, and the parameter sets (SPS, PPS) up front in a
 //! format description. Pictures come out as NV12 (Y plane + interleaved UV).
 
-use crate::video::{Chroma, DecodedFrame, nal_units};
+use crate::video::{Chroma, DecodedFrame, HwError, nal_units};
 use crate::timing::FrameTiming;
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, kCFAllocatorNull};
 use objc2_core_media::{
@@ -24,12 +24,6 @@ use objc2_video_toolbox::{
 };
 use std::ffi::c_void;
 use std::ptr::{NonNull, null, null_mut};
-
-pub enum VtError {
-    /// No parameter sets seen yet; decoding starts at the next keyframe.
-    NeedKeyframe,
-    Failed(String),
-}
 
 /// Where the output callback leaves the picture. Boxed so its address is stable.
 #[derive(Default)]
@@ -55,7 +49,16 @@ impl VtDecoder {
         VtDecoder { session: None, format: None, sps: Vec::new(), pps: Vec::new(), slot: Box::default(), avcc: Vec::new() }
     }
 
-    pub fn decode(&mut self, data: &[u8], timing: FrameTiming) -> Result<Option<DecodedFrame>, VtError> {
+    pub fn kind(&self) -> &'static str {
+        "hardware"
+    }
+
+    /// For the log, once the first picture is out.
+    pub fn describe(&self) -> String {
+        "in hardware (VideoToolbox)".into()
+    }
+
+    pub fn decode(&mut self, data: &[u8], timing: FrameTiming) -> Result<Option<DecodedFrame>, HwError> {
         // Split into NAL units; keep parameter sets aside, length-prefix the rest.
         let (mut sps, mut pps) = (None, None);
         self.avcc.clear();
@@ -76,7 +79,7 @@ impl VtDecoder {
             self.start(sps, pps)?;
         }
         let (Some(session), Some(format)) = (&self.session, &self.format) else {
-            return Err(VtError::NeedKeyframe);
+            return Err(HwError::NeedKeyframe);
         };
         if self.avcc.is_empty() {
             return Ok(None);
@@ -97,7 +100,7 @@ impl VtDecoder {
                 NonNull::from(&mut block),
             );
             let Some(block) = NonNull::new(block).filter(|_| status == 0) else {
-                return Err(VtError::Failed(format!("couldn't wrap the frame (error {status})")));
+                return Err(HwError::Failed(format!("couldn't wrap the frame (error {status})")));
             };
             let block = CFRetained::from_raw(block);
             let size = self.avcc.len();
@@ -105,7 +108,7 @@ impl VtDecoder {
             let status =
                 CMSampleBuffer::create_ready(None, Some(&block), Some(format), 1, 0, null(), 1, &size, NonNull::from(&mut sample));
             let Some(sample) = NonNull::new(sample).filter(|_| status == 0) else {
-                return Err(VtError::Failed(format!("couldn't make a sample (error {status})")));
+                return Err(HwError::Failed(format!("couldn't make a sample (error {status})")));
             };
             let sample = CFRetained::from_raw(sample);
 
@@ -115,11 +118,11 @@ impl VtDecoder {
             // Synchronous decoding has called back by now; make sure of it.
             session.wait_for_asynchronous_frames();
             if status != 0 {
-                return Err(VtError::Failed(format!("decoding failed (error {status})")));
+                return Err(HwError::Failed(format!("decoding failed (error {status})")));
             }
         }
         if self.slot.status != 0 {
-            return Err(VtError::Failed(format!("decoding failed (error {})", self.slot.status)));
+            return Err(HwError::Failed(format!("decoding failed (error {})", self.slot.status)));
         }
         Ok(self.slot.picture.take().map(|(width, height, y, uv)| DecodedFrame {
             width,
@@ -131,7 +134,7 @@ impl VtDecoder {
     }
 
     /// (Re)creates the session for new parameter sets.
-    fn start(&mut self, sps: &[u8], pps: &[u8]) -> Result<(), VtError> {
+    fn start(&mut self, sps: &[u8], pps: &[u8]) -> Result<(), HwError> {
         if let Some(old) = self.session.take() {
             unsafe { old.invalidate() };
         }
@@ -150,7 +153,7 @@ impl VtDecoder {
             )
         };
         let Some(format) = NonNull::new(format as *mut CMFormatDescription).filter(|_| status == 0) else {
-            return Err(VtError::Failed(format!("the stream's parameters were rejected (error {status})")));
+            return Err(HwError::Failed(format!("the stream's parameters were rejected (error {status})")));
         };
         let format = unsafe { CFRetained::from_raw(format) };
 
@@ -175,7 +178,7 @@ impl VtDecoder {
             )
         };
         let Some(session) = NonNull::new(session).filter(|_| status == 0) else {
-            return Err(VtError::Failed(format!("couldn't start the hardware decoder (error {status})")));
+            return Err(HwError::Failed(format!("couldn't start the hardware decoder (error {status})")));
         };
         let session = unsafe { CFRetained::from_raw(session) };
         unsafe {

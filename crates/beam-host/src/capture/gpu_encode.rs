@@ -690,4 +690,97 @@ mod tests {
             }
         }
     }
+
+    /// How long software decoding (OpenH264, what a Windows client uses)
+    /// takes per picture of a 1440p60 stream at the bitrates games reach.
+    /// `cargo test --release -p beam-host software_decode_speed -- --ignored --nocapture`
+    #[cfg(feature = "openh264")]
+    #[test]
+    #[ignore]
+    fn software_decode_speed() {
+        use super::*;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+        use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+
+        let (w, h, fps) = (2560u32, 1440u32, 60u32);
+        let (wu, hu) = (w as usize, h as usize);
+        let hash = |x: usize, y: usize, o: usize| -> u8 {
+            let mut v = (x as u64).wrapping_mul(374_761_393) ^ (y as u64).wrapping_mul(668_265_263) ^ (o as u64).wrapping_mul(2_147_483_647);
+            v = (v ^ (v >> 13)).wrapping_mul(1_274_126_177);
+            (v >> 56) as u8
+        };
+        unsafe {
+            let (mut device, mut context) = (None, None);
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .unwrap();
+            let (device, context) = (device.unwrap(), context.unwrap());
+            let luid = device.cast::<IDXGIDevice>().unwrap().GetAdapter().unwrap().GetDesc().unwrap().AdapterLuid;
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut source = None;
+            device.CreateTexture2D(&desc, None, Some(&mut source)).unwrap();
+            let source = source.unwrap();
+            let mut bgra = vec![0u8; wu * hu * 4];
+            for kbps in [30_000u32, 60_000, 100_000, 200_000] {
+                let mut enc = GpuEncoder::new(&device, &context, luid, (w, h), (w, h), fps, kbps).unwrap();
+                let mut stream = Vec::new();
+                for n in 0..120usize {
+                    // Coarse moving shapes under grain that changes every frame.
+                    for y in 0..hu {
+                        for x in 0..wu {
+                            let base = (((x + n * 6) / 40 + (y + n * 2) / 40) % 7 * 30) as u8;
+                            let v = base.saturating_add(hash(x, y, n) / 6);
+                            bgra[(y * wu + x) * 4..][..4].copy_from_slice(&[v, v.saturating_add(15), v.saturating_sub(10), 255]);
+                        }
+                    }
+                    context.UpdateSubresource(&source, 0, None, bgra.as_ptr().cast(), w * 4, 0);
+                    enc.convert(&source).unwrap();
+                    if let Some((data, _)) = enc.encode(n == 0).unwrap() {
+                        stream.push(data);
+                    }
+                }
+                let mbps = stream.iter().map(Vec::len).sum::<usize>() as f64 * 8.0 / (stream.len() as f64 / fps as f64) / 1e6;
+                // For beam-client's decode_speed test: each frame after its length.
+                if let Some(dir) = std::env::var_os("BEAM_SAVE_STREAMS") {
+                    let file: Vec<u8> = stream.iter().flat_map(|f| (f.len() as u32).to_le_bytes().into_iter().chain(f.iter().copied())).collect();
+                    std::fs::write(std::path::Path::new(&dir).join(format!("1440p60-{:03}mbps.h264s", kbps / 1000)), file).unwrap();
+                }
+                let mut dec = openh264::decoder::Decoder::new().unwrap();
+                let mut times = Vec::new();
+                for data in &stream {
+                    let t = Instant::now();
+                    dec.decode(data).unwrap();
+                    times.push(t.elapsed());
+                }
+                times.sort();
+                let avg = times.iter().sum::<Duration>().as_secs_f64() * 1000.0 / times.len() as f64;
+                let p90 = times[times.len() * 9 / 10].as_secs_f64() * 1000.0;
+                println!(
+                    "{kbps} kbps asked, {mbps:.0} Mbps made: OpenH264 {avg:.1} ms average, {p90:.1} ms 90th percentile ({:.0} fps at most)",
+                    1000.0 / avg
+                );
+            }
+        }
+    }
 }

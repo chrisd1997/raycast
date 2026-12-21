@@ -1,12 +1,14 @@
 # Build settings that make release binaries run on any PC or Mac.
 
 # Bundle the C runtime into beam.exe so it runs without the Visual C++
-# Redistributable installed.
+# Redistributable installed. LNK4255: OpenH264's library holds two objects
+# named dct.o, so one is linked without debug info; harmless, but Rust shows
+# it as a warning in every build.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/IGNORE:4255"]
 
 [target.aarch64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/IGNORE:4255"]
 
 # Beam runs on macOS 11+, but uses newer APIs when present: ScreenCaptureKit
 # (12.3, for sharing a Mac) and Core Audio process taps (14.2, for a Mac host's

@@ -1,5 +1,12 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.4.14
+
+* **Hardware video decoding on Windows.** A PC you stream to decoded the stream on its processor. Since 0.4.12 streams carry frame generation's frames, about twice as many at a higher bitrate, and that was more than the processor could keep up with: even a fast desktop manages only about 24 frames a second of a 100 Mbps 1440p stream, so the picture fell further and further behind and lagged. The PC now decodes on its graphics card (NVIDIA, AMD or Intel) through Windows' own decoder: about 7 ms a frame at 100 Mbps, with exactly the same picture. The stats overlay shows "hardware" next to the decode time.
+* **Sound comes back by itself.** If a sound device stopped working during a stream (a headset turned off, a monitor's speakers going to sleep) or Windows switched to another default device, the sound stayed off until you reconnected. Both computers now move to the current default device within a second.
+* **Surround sound is mixed to stereo.** When the computer you stream from outputs 5.1 or 7.1, Beam sent only the front left and right channels, so dialogue in the centre channel was missing. All channels are now mixed into stereo.
+* Update **both** computers: the PC you stream to for the decoding, the computer you stream from for the sound. They still connect to 0.4.11 and newer.
+
 ## What's new in 0.4.13
 
 * **Sharper picture when it's resized.** A stream is rarely shown pixel for pixel: in a window it's shrunk, and on a larger screen it's enlarged, which used to soften fine detail. Beam now scales the picture's brightness, where the detail is, with a sharp bicubic filter (Catmull-Rom) instead of a plain blend of neighbouring pixels. At exactly the stream's size every pixel shows as sent.
