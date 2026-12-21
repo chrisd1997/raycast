@@ -18,7 +18,7 @@ pub mod qos;
 pub mod udp;
 
 /// Bumped whenever the wire format changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// TCP control port on the host. The host's media UDP socket uses the same number.
 pub const CONTROL_PORT: u16 = 47900;
@@ -86,6 +86,10 @@ pub enum ClientMsg {
     Input(ReliableInput),
     Ping { client_time_us: u64 },
     Goodbye,
+    /// The viewer is sending its log to Beam's developer (the "Share logs"
+    /// button) and asks the host to send its own under the same reference,
+    /// so both sides of a problem are filed together. Protocol 5 on.
+    ShareLogs { reference: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

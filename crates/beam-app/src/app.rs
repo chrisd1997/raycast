@@ -159,6 +159,8 @@ pub struct Beam {
     pub actions: Vec<Action>,
     pub updater: crate::updater::Updater,
     pub driver: crate::driver::DriverInstaller,
+    /// "Share logs with developer".
+    pub logshare: crate::logshare::LogShare,
     /// AirDrop paused for the length of a stream (macOS).
     pub airdrop: crate::wifi::AirDropPause,
     proxy: EventLoopProxy<UserEvent>,
@@ -191,6 +193,12 @@ impl Beam {
                 }
             }),
             driver: crate::driver::DriverInstaller::new({
+                let p = proxy.clone();
+                move || {
+                    let _ = p.send_event(UserEvent::Wake);
+                }
+            }),
+            logshare: crate::logshare::LogShare::new({
                 let p = proxy.clone();
                 move || {
                     let _ = p.send_event(UserEvent::Wake);
@@ -241,6 +249,20 @@ impl Beam {
         self.banner = Some(Banner { text: text.into(), kind, until: Instant::now() + lasts });
     }
 
+    /// Sends this computer's log to Beam's developer; while streaming, the
+    /// host's too, under the same reference.
+    pub fn share_logs(&mut self) {
+        let reference = crate::logshare::LogShare::new_reference();
+        let note = match &self.screen {
+            Screen::Streaming(s) => {
+                s.session.share_host_log(&reference);
+                format!("while streaming from {}", s.target.name)
+            }
+            _ => "from Settings".to_string(),
+        };
+        self.logshare.send(&self.settings.device_name, reference, &note);
+    }
+
     // ----- Sharing this computer -------------------------------------------------
 
     fn host_config(&self) -> beam_host::HostConfig {
@@ -262,6 +284,11 @@ impl Beam {
             if self.host.is_none() {
                 match beam_host::Host::start(self.host_config()) {
                     Ok(h) => {
+                        // A viewer's "Share logs" sends this computer's log too
+                        let (share, name) = (self.logshare.clone(), self.settings.device_name.clone());
+                        h.on_log_request(move |r| {
+                            share.send(&name, r.reference, &format!("asked by {}, which streamed from this computer", r.client_name));
+                        });
                         self.host = Some(h);
                         self.host_error = None;
                     }
@@ -632,7 +659,7 @@ impl App {
         };
         let pacing = if s.pacing_budget(low_latency, waits_for_screen).is_some() { "paced" } else { "newest only" };
         log::info!(
-            "last 5 s: {} mouse events ({} moves sent), {} keys, {} clicks, {} frames shown and {} skipped ({pacing}, {screen}), {:.1} ms from decoded to drawn on average (at most {:.0} ms), {} lost so far (last second: {:.0} decoded, {:.1} ms each in {}); slowest draw {:.0} ms ({:.0} ms waiting for the screen); captured {}, full screen {}, focused {}",
+            "last 5 s: {} mouse events ({} moves sent), {} keys, {} clicks, {} frames shown and {} skipped ({pacing}, {screen}), {:.1} ms from decoded to drawn on average (at most {:.0} ms), {} lost so far; network {:.1} ms round trip (peak {:.0} ms), {:.1} Mbps (last second: {:.0} decoded, {:.1} ms each in {}); slowest draw {:.0} ms ({:.0} ms waiting for the screen); captured {}, full screen {}, focused {}",
             l.mouse_events,
             l.mouse_sent,
             l.keys,
@@ -642,6 +669,9 @@ impl App {
             ms(l.waited) / l.frames.max(1) as f64,
             ms(l.longest_wait),
             st.lost_frames,
+            st.rtt_ms,
+            st.rtt_peak_ms,
+            st.bitrate_kbps / 1000.0,
             st.fps,
             st.decode_ms,
             st.decoder,

@@ -1,5 +1,11 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.4.11
+
+* **Share logs with developer.** A new button in Settings (under Troubleshooting) and in the stream menu sends Beam's log to its developer and shows a short reference. Pressed in the stream menu, it also has the computer you stream from send its log, so both sides of a problem arrive together. Logs mention your computers' names, local network addresses and controllers; nothing is sent unless you press the button.
+* The Mac's log now also records the network round trip and bitrate every few seconds.
+* Update **both** computers: this version can't connect to older ones.
+
 ## What's new in 0.4.10
 
 * **Smoother picture on a Mac.** Wi-Fi often delivers two frames at once. The Mac used to show only the newest at each screen refresh and throw the other away: at 120 fps that was 10–20 dropped frames a second, each a small stutter. It now shows them in order, one per refresh, and only skips a frame that is more than a frame and a half late. The stats overlay counts skipped frames. "Lowest latency" in Settings goes back to showing only the newest frame.

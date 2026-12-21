@@ -50,8 +50,19 @@ pub struct HostStatus {
     pub last_error: Option<String>,
 }
 
+/// A viewer asked this computer to send its log to Beam's developer.
+#[derive(Debug, Clone)]
+pub struct LogRequest {
+    pub client_name: String,
+    /// Files this log with the viewer's, under one reference.
+    pub reference: String,
+}
+
+type LogHandler = Arc<dyn Fn(LogRequest) + Send + Sync>;
+
 pub(crate) struct Shared {
     config: Mutex<HostConfig>,
+    log_handler: Mutex<Option<LogHandler>>,
     status: Mutex<HostStatus>,
     stop: AtomicBool,
     session: Mutex<Option<Arc<session::SessionCtl>>>,
@@ -91,6 +102,7 @@ impl Host {
         let gamepad_note = input::gamepad_support().err();
         let shared = Arc::new(Shared {
             config: Mutex::new(config),
+            log_handler: Mutex::new(None),
             status: Mutex::new(HostStatus { gamepad_note, ..Default::default() }),
             stop: AtomicBool::new(false),
             session: Mutex::new(None),
@@ -111,6 +123,12 @@ impl Host {
 
     pub fn status(&self) -> HostStatus {
         self.shared.status.lock().unwrap().clone()
+    }
+
+    /// Called (on a session thread) when a viewer asks for this computer's
+    /// log; see [`LogRequest`].
+    pub fn on_log_request(&self, handler: impl Fn(LogRequest) + Send + Sync + 'static) {
+        *self.shared.log_handler.lock().unwrap() = Some(Arc::new(handler));
     }
 
     /// Updates the advertised name or PIN. Applies to new connections.

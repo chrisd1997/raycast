@@ -197,6 +197,18 @@ While streaming, both computers add a line every 5 seconds counting the input
 sent and received and the frames sent and shown. Comparing the two logs shows
 where input goes missing.
 
+**Sharing logs.** *Share logs with developer* (Settings → Troubleshooting, or
+the stream menu) uploads the newest 6 MB of the log, gzipped, to
+`https://cwdekker.com/beam/logs` and shows a six-digit reference. Pressed in the
+stream menu, it also asks the host to send its log under the same reference
+(protocol 5), so both sides of a problem are filed together. The server (in the
+private `cwdekker-server` repo, stack `beam-logs`) only accepts uploads; logs
+are read over SSH. Uploads carry a key compiled into release builds from the
+`BEAM_LOG_KEY` Actions secret (it only keeps junk out), so local builds can't
+share logs unless built with `BEAM_LOG_KEY` set; `BEAM_LOG_URL` points a build
+at another server. The logs name your computers and controllers and give local
+network addresses.
+
 To type-check the macOS code from Windows: `rustup target add aarch64-apple-darwin`
 then `cargo check --target aarch64-apple-darwin -p beam-app --no-default-features`.
 

@@ -172,14 +172,18 @@ struct GhAsset {
 }
 
 pub(crate) fn agent() -> ureq::Agent {
-    // The operating system's TLS stack and certificate store.
+    agent_for("Beam-updater")
+}
+
+/// An HTTP client using the operating system's TLS stack and certificate store.
+pub(crate) fn agent_for(user_agent: &str) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
     ureq::Agent::config_builder()
         .tls_config(tls)
-        .user_agent("Beam-updater")
+        .user_agent(user_agent)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .build()

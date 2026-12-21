@@ -6,6 +6,7 @@ mod driver;
 mod gfx;
 mod keymap;
 mod logfile;
+mod logshare;
 mod settings;
 mod theme;
 mod ui;

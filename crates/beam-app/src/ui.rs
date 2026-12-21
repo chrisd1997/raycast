@@ -784,6 +784,8 @@ fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats,
     let mut close = false;
     let mut disconnect = false;
     let mut toggle_full = false;
+    let mut share = false;
+    let (share_note, share_ready) = share_status(beam);
     let modal = egui::Modal::new(Id::new("stream-menu"))
         .backdrop_color(Color32::from_black_alpha(150))
         .frame(Frame::new().fill(theme::RAISED).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(CornerRadius::same(18)).inner_margin(Margin::same(24)))
@@ -838,6 +840,17 @@ fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats,
                     }
                 });
             });
+            ui.add_enabled_ui(share_ready, |ui| {
+                if wide_button(ui, ButtonKind::Secondary, "Share logs with developer", full)
+                    .on_hover_text(format!("Sends this computer's log and {name}'s, to look into a problem"))
+                    .clicked()
+                {
+                    share = true;
+                }
+            });
+            if let Some(note) = &share_note {
+                ui.label(theme::faint(note));
+            }
             if wide_button(ui, ButtonKind::Danger, "Disconnect", full).clicked() {
                 disconnect = true;
             }
@@ -851,6 +864,9 @@ fn stream_menu(ctx: &egui::Context, beam: &mut Beam, stats: &beam_client::Stats,
         }
     if toggle_full {
         beam.actions.push(Action::Fullscreen(!fullscreen));
+    }
+    if share {
+        beam.share_logs();
     }
     if disconnect {
         beam.disconnect();
@@ -1160,6 +1176,29 @@ fn settings_body(ui: &mut Ui, beam: &mut Beam, keep: &mut bool) {
             crate::logfile::reveal();
         }
     });
+    let (hint, ready) = share_status(beam);
+    let hint = hint.unwrap_or_else(|| "Sends Beam's log to its developer. It names your computers and controllers".into());
+    let mut share = false;
+    setting_row(ui, "Share logs with developer", &hint, |ui| {
+        share = ui.add_enabled_ui(ready, |ui| theme::button(ui, ButtonKind::Secondary, "Share logs")).inner.clicked();
+    });
+    if share {
+        beam.share_logs();
+    }
+}
+
+/// What "Share logs" is doing (None when idle), and whether it can be pressed.
+fn share_status(beam: &Beam) -> (Option<String>, bool) {
+    use crate::logshare::{LogShare, State};
+    if !LogShare::available() {
+        return (Some("This copy of Beam can't share logs".into()), false);
+    }
+    match beam.logshare.state() {
+        State::Idle => (None, true),
+        State::Sending => (Some("Sending…".into()), false),
+        State::Sent { reference } => (Some(format!("Sent, reference {reference}")), true),
+        State::Failed(message) => (Some(format!("Couldn't send it: {message}")), true),
+    }
 }
 
 fn banner(ctx: &egui::Context, beam: &mut Beam) {

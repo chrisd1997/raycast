@@ -298,6 +298,13 @@ pub(crate) fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream, addr
             Ok(ClientMsg::Goodbye) => {
                 ctl.end("Client disconnected.");
             }
+            Ok(ClientMsg::ShareLogs { reference }) => {
+                log::info!("{} is sharing its log with Beam's developer (reference {reference}); sending this computer's too", hello.client_name);
+                let handler = shared.log_handler.lock().unwrap().clone();
+                if let Some(handler) = handler {
+                    handler(crate::LogRequest { client_name: hello.client_name.clone(), reference });
+                }
+            }
             Ok(ClientMsg::Hello(_)) => {}
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                 ctl.end("Connection timed out.");

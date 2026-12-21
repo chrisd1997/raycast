@@ -14,6 +14,9 @@ env:
   CARGO_TERM_COLOR: always
   # NASM 3.00–3.02 crash on OpenH264's assembly; 2.16 is known good.
   NASM_VERSION: "2.16.03"
+  # Upload key for "Share logs with developer", compiled in (crates/beam-app/src/logshare.rs).
+  # It only keeps junk away from the log server; builds without it can't share logs.
+  BEAM_LOG_KEY: ${{ secrets.BEAM_LOG_KEY }}
 
 jobs:
   windows:

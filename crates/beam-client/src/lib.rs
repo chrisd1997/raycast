@@ -310,6 +310,12 @@ impl Session {
         let _ = self.inner.control_tx.send(ClientMsg::Input(input));
     }
 
+    /// Asks the host to send its log to Beam's developer, under `reference`
+    /// (see the "Share logs" button).
+    pub fn share_host_log(&self, reference: &str) {
+        let _ = self.inner.control_tx.send(ClientMsg::ShareLogs { reference: reference.to_string() });
+    }
+
     /// Relative mouse motion in host pixels.
     pub fn mouse_move(&self, mut dx: i32, mut dy: i32) {
         self.note_input();
