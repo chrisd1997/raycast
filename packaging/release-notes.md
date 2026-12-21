@@ -1,5 +1,11 @@
 Stream games from one computer to another on your network, with keyboard, mouse, controllers and sound.
 
+## What's new in 0.4.12
+
+* **Sharper picture when a game runs below the stream's frame rate.** The graphics card's encoder splits the bitrate evenly across the stream's frame rate. A game running at 35 fps in a 120 fps stream used only about a third of the bitrate you set, and looked blurry. The computer you stream from now raises the encoder's bitrate to match the frames that actually arrive (up to 4× and 240 Mbps), and lowers it again as soon as they speed up.
+* **Frame generation in streams (Windows).** Frame generation (DLSS, FSR) shows its extra frames without going through Windows' compositor, where Beam reads the screen, so streams showed only the game's own frames. While streaming, Beam now keeps a 1×1, invisible window over the game so Windows composes it. If that's not enough, turn on **Settings → Capture frame generation** on the computer you stream from. It turns off Windows' multiplane overlays, needs admin rights, and applies after a restart. Run games in borderless or windowed full screen; exclusive full screen can't be captured this way.
+* Update the computer you stream **from**.
+
 ## What's new in 0.4.11
 
 * **Share logs with developer.** A new button in Settings (under Troubleshooting) and in the stream menu sends Beam's log to its developer and shows a short reference. Pressed in the stream menu, it also has the computer you stream from send its log, so both sides of a problem arrive together. Logs mention your computers' names, local network addresses and controllers; nothing is sent unless you press the button.

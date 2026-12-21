@@ -7,6 +7,7 @@ mod gfx;
 mod keymap;
 mod logfile;
 mod logshare;
+mod overlays;
 mod settings;
 mod theme;
 mod ui;

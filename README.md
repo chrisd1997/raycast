@@ -127,6 +127,29 @@ on content that can't be compressed. The CPU encoder needs about 10 ms per
 CPU with OpenH264. `BEAM_SOFTWARE_ENCODE=1` forces the CPU, for comparison.
 Measure: `cargo test --release -p beam-host gpu_encode_speed -- --ignored --nocapture`.
 
+The hardware encoder's rate control gives each frame `bitrate / fps`, so a
+game running below the stream's frame rate (35 fps in a 120 fps stream) got
+a third of the bitrate. The host follows the median of the last 8 frame
+intervals and raises the encoder's bitrate to match, up to 4x and 240 Mbps
+(H.264 High at level 5.1). It drops back within a few frames once frames
+speed up. The host log's 5-second line shows the rate in use.
+`cargo test --release -p beam-host gpu_bitrate_change -- --ignored --nocapture`
+checks that the GPU's encoder takes the change mid-stream (NVENC: yes).
+
+**Frame generation.** Desktop Duplication only sees frames that Windows'
+compositor puts together. A full-screen game can flip straight to the display
+instead, and frame generation's extra frames (DLSS, FSR) often do, so a stream
+showed only the game's own frames. While streaming, a Windows host keeps a
+1x1, almost transparent, click-through window over the captured display's
+corner, which makes Windows compose the screen (`BEAM_NO_COMPOSE=1` turns it
+off). With multiplane overlays a GPU can still give the game a plane of its
+own, so *Settings → Capture frame generation* turns those off the way NVIDIA
+documents (`HKLM\SOFTWARE\Microsoft\Windows\Dwm`, `OverlayTestMode` = 5;
+admin rights, applies after a restart) and back on. Both cost the host's own
+screen a frame of delay and can pause variable refresh there; the stream is
+unaffected. Exclusive full screen bypasses the compositor entirely, so use
+borderless or windowed full screen in games.
+
 **Decoding.** A Mac decodes the stream in hardware with VideoToolbox (Apple's
 media engine, a millisecond or two per frame); Windows decodes with OpenH264 on
 the CPU. If hardware decoding fails, Beam switches to software for the rest of

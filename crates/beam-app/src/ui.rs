@@ -1082,6 +1082,9 @@ fn settings_body(ui: &mut Ui, beam: &mut Beam, keep: &mut bool) {
             beam.settings.share_on_start = share;
         }
     });
+    if cfg!(windows) {
+        frame_generation_row(ui, beam);
+    }
 
     ui.separator();
     ui.add_space(8.0);
@@ -1184,6 +1187,38 @@ fn settings_body(ui: &mut Ui, beam: &mut Beam, keep: &mut bool) {
     });
     if share {
         beam.share_logs();
+    }
+}
+
+/// "Capture frame generation" (Windows): turns Windows' multiplane overlays
+/// off so a game's generated frames reach the stream (see overlays.rs).
+fn frame_generation_row(ui: &mut Ui, beam: &mut Beam) {
+    use crate::overlays::{OverlayPlanes, State};
+    let on = OverlayPlanes::turned_off();
+    let state = beam.overlays.state();
+    let hint = match &state {
+        State::Working => "Approve the Windows prompt…".to_string(),
+        State::RestartNeeded => "Restart this PC to apply the change".to_string(),
+        State::Failed(e) => e.clone(),
+        State::Idle if on => "On: generated frames reach the stream".to_string(),
+        State::Idle => "Streams show only a game's own frames. Changes a Windows setting; needs admin and a restart".to_string(),
+    };
+    let mut set = None;
+    setting_row(ui, "Capture frame generation", &hint, |ui| {
+        ui.add_enabled_ui(state != State::Working, |ui| {
+            if theme::button(ui, ButtonKind::Secondary, if on { "Turn off" } else { "Turn on" })
+                .on_hover_text(
+                    "Turns Windows' multiplane overlays off (or back on), so full-screen games, \
+                     generated frames included, go through the compositor that screen capture reads",
+                )
+                .clicked()
+            {
+                set = Some(!on);
+            }
+        });
+    });
+    if let Some(off) = set {
+        beam.overlays.set(off);
     }
 }
 

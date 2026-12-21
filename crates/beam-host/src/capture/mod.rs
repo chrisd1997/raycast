@@ -41,6 +41,11 @@ pub trait Capturer: Send {
     fn encode_hardware(&mut self, _fresh: bool, _force_keyframe: bool) -> Result<Option<Encoded>> {
         anyhow::bail!("not available on this system")
     }
+
+    /// Changes the GPU encoder's bitrate without restarting it.
+    fn set_hardware_bitrate(&mut self, _bitrate_kbps: u32) -> Result<()> {
+        anyhow::bail!("not available on this system")
+    }
 }
 
 /// A frame encoded by a hardware encoder (Annex B H.264).

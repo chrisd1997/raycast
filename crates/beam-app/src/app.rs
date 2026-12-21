@@ -161,6 +161,8 @@ pub struct Beam {
     pub driver: crate::driver::DriverInstaller,
     /// "Share logs with developer".
     pub logshare: crate::logshare::LogShare,
+    /// "Capture frame generation" (Windows).
+    pub overlays: crate::overlays::OverlayPlanes,
     /// AirDrop paused for the length of a stream (macOS).
     pub airdrop: crate::wifi::AirDropPause,
     proxy: EventLoopProxy<UserEvent>,
@@ -199,6 +201,12 @@ impl Beam {
                 }
             }),
             logshare: crate::logshare::LogShare::new({
+                let p = proxy.clone();
+                move || {
+                    let _ = p.send_event(UserEvent::Wake);
+                }
+            }),
+            overlays: crate::overlays::OverlayPlanes::new({
                 let p = proxy.clone();
                 move || {
                     let _ = p.send_event(UserEvent::Wake);

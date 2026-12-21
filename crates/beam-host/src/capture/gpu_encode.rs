@@ -182,6 +182,19 @@ impl GpuEncoder {
     }
 
     /// Converts `source` (BGRA, `source_size`) into the next NV12 picture.
+    /// Changes the bitrate while encoding. The encoder gives each picture
+    /// `bitrate / fps` bits (and its buffer holds one picture), so when
+    /// pictures come slower than the stream's frame rate, as when a game runs
+    /// below it, raising this lets each use the bits the stream has room for.
+    pub fn set_bitrate(&mut self, bitrate_kbps: u32) -> Result<()> {
+        let bps = bitrate_kbps.saturating_mul(1000);
+        unsafe {
+            self.codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bps)).context("changing the bitrate")?;
+            let _ = self.codec.SetValue(&CODECAPI_AVEncCommonBufferSize, &VARIANT::from(bps / self.fps.max(1)));
+        }
+        Ok(())
+    }
+
     pub fn convert(&mut self, source: &ID3D11Texture2D) -> Result<()> {
         unsafe {
             let key = source.as_raw() as usize;
@@ -438,6 +451,85 @@ fn has_parameter_sets(data: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Whether the GPU's encoder takes a bitrate change mid-stream, on picture
+    /// noise that uses every bit it gets.
+    /// `cargo test --release -p beam-host gpu_bitrate_change -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn gpu_bitrate_change() {
+        use super::*;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+        use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+
+        let (w, h, fps, kbps) = (2560u32, 1440u32, 120u32, 70_000u32);
+        unsafe {
+            let (mut device, mut context) = (None, None);
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .unwrap();
+            let (device, context) = (device.unwrap(), context.unwrap());
+            let luid = device.cast::<IDXGIDevice>().unwrap().GetAdapter().unwrap().GetDesc().unwrap().AdapterLuid;
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut source = None;
+            device.CreateTexture2D(&desc, None, Some(&mut source)).unwrap();
+            let source = source.unwrap();
+            let mut enc = GpuEncoder::new(&device, &context, luid, (w, h), (w, h), fps, kbps).unwrap();
+            println!("{}: {w}x{h} at {fps} fps, {kbps} kbps", enc.name);
+            let mut bgra = vec![0u8; (w * h * 4) as usize];
+            let mut rng = 0x2545_f491_4f6c_dd1du64;
+            let mut run = |enc: &mut GpuEncoder, frames: usize| -> f64 {
+                let mut sizes = Vec::new();
+                for _ in 0..frames {
+                    for chunk in bgra.chunks_exact_mut(8) {
+                        rng ^= rng << 13;
+                        rng ^= rng >> 7;
+                        rng ^= rng << 17;
+                        chunk.copy_from_slice(&rng.to_le_bytes());
+                    }
+                    context.UpdateSubresource(&source, 0, None, bgra.as_ptr().cast(), w * 4, 0);
+                    enc.convert(&source).unwrap();
+                    if let Some((data, key)) = enc.encode(false).unwrap()
+                        && !key
+                    {
+                        sizes.push(data.len());
+                    }
+                }
+                sizes.iter().skip(5).sum::<usize>() as f64 / sizes.len().saturating_sub(5).max(1) as f64
+            };
+            let before = run(&mut enc, 40);
+            enc.set_bitrate(kbps * 3).unwrap();
+            let after = run(&mut enc, 40);
+            let budget = kbps as f64 * 1000.0 / 8.0 / fps as f64;
+            println!(
+                "bytes per frame: {before:.0} at {kbps} kbps (budget {budget:.0}), {after:.0} at {} kbps ({:.2}x)",
+                kbps * 3,
+                after / before
+            );
+            assert!(after > before * 2.0, "the encoder ignored the bitrate change");
+        }
+    }
+
     #[test]
     fn finds_sps() {
         assert!(super::has_parameter_sets(&[0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x65]));

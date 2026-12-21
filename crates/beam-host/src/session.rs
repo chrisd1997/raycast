@@ -434,6 +434,11 @@ fn run_video(
         }
     })?;
     let mut clock = FrameClock::new(fps, Instant::now());
+    let mut rate_match = RateMatch::new(fps, bitrate_kbps);
+    // Frame generation's extra frames only reach Desktop Duplication when the
+    // game goes through the compositor (see compose.rs)
+    #[cfg(windows)]
+    let _composed = crate::compose::KeepComposed::start((0, 0));
     let mut picture = I420::new(2, 2);
     let mut last_encode: Option<Instant> = None;
     let mut dirty = false;
@@ -463,12 +468,13 @@ fn run_video(
             let blocked = if blocked > 0 { format!(" ({blocked} refused by the system)") } else { String::new() };
             let per_frame = |d: Duration| d.as_secs_f64() * 1000.0 / frames_sent.max(1) as f64;
             log::info!(
-                "last 5 s: received {} mouse moves, {} keys/clicks, {} controller updates{blocked}; sent {frames_sent} frames (per frame: reading the screen {:.1} ms, encoding {:.1} ms on {encoder_name})",
+                "last 5 s: received {} mouse moves, {} keys/clicks, {} controller updates{blocked}; sent {frames_sent} frames (per frame: reading the screen {:.1} ms, encoding {:.1} ms on {encoder_name}, now at {} Mbps)",
                 ctl.got_mouse.swap(0, Ordering::Relaxed),
                 ctl.got_keys.swap(0, Ordering::Relaxed),
                 ctl.got_pads.swap(0, Ordering::Relaxed),
                 per_frame(reading),
                 per_frame(encoding),
+                rate_match.current / 1000,
             );
             summary_at = Instant::now();
             frames_sent = 0;
@@ -522,6 +528,7 @@ fn run_video(
                 Ok(name) => {
                     log::info!("encoding on the GPU with {name}: {w}x{h} at {fps} fps, {bitrate_kbps} kbps");
                     encoder_name = name;
+                    rate_match.reset();
                     hardware_for = Some((native, (w, h)));
                     dirty = true;
                 }
@@ -573,6 +580,13 @@ fn run_video(
         let Some((data, keyframe)) = encoded else { continue };
         if keyframe {
             force_key = false;
+        }
+        if hardware
+            && let Some(kbps) = rate_match.frame(started)
+            && let Err(e) = cap.set_hardware_bitrate(kbps)
+        {
+            log::warn!("couldn't change the encoder's bitrate ({e:#}); keeping {} kbps", rate_match.current);
+            rate_match.disable();
         }
         let elapsed = started.elapsed();
         let capture_us = started.duration_since(session_start).as_micros() as u32; // wraps, by design
@@ -661,6 +675,68 @@ impl FrameClock {
     }
 }
 
+/// Raises the GPU encoder's bitrate while pictures come slower than the
+/// stream's frame rate. The encoder gives each picture `bitrate / fps`
+/// (rate control assumes the frame rate it was set up with), so a game
+/// running at 35 fps in a 120 fps stream got barely a third of the bitrate:
+/// blurry, though the network had room. Rates follow the median of the last
+/// few frame intervals, so they drop back within a few frames of things
+/// speeding up again (a still screen starting to move).
+struct RateMatch {
+    fps: u32,
+    base_kbps: u32,
+    times: std::collections::VecDeque<Instant>,
+    /// The bitrate the encoder is at.
+    current: u32,
+    enabled: bool,
+}
+
+impl RateMatch {
+    /// H.264 High profile's limit at level 5.1, which 1440p120 needs anyway.
+    const MAX_KBPS: u32 = 240_000;
+    const MAX_FACTOR: f64 = 4.0;
+    const INTERVALS: usize = 8;
+
+    fn new(fps: u32, base_kbps: u32) -> Self {
+        RateMatch { fps: fps.max(1), base_kbps, times: std::collections::VecDeque::new(), current: base_kbps, enabled: true }
+    }
+
+    /// After (re)starting the encoder, which starts at the base rate.
+    fn reset(&mut self) {
+        self.times.clear();
+        self.current = self.base_kbps;
+    }
+
+    fn disable(&mut self) {
+        self.enabled = false;
+    }
+
+    /// A frame went out at `at`. Returns the bitrate to switch the encoder
+    /// to, when it should change by more than a tenth.
+    fn frame(&mut self, at: Instant) -> Option<u32> {
+        if !self.enabled {
+            return None;
+        }
+        self.times.push_back(at);
+        while self.times.len() > Self::INTERVALS + 1 {
+            self.times.pop_front();
+        }
+        if self.times.len() < 5 {
+            return None;
+        }
+        let mut gaps: Vec<Duration> = self.times.iter().zip(self.times.iter().skip(1)).map(|(a, b)| *b - *a).collect();
+        gaps.sort();
+        let median = gaps[gaps.len() / 2].as_secs_f64().max(1e-4);
+        let factor = (median * self.fps as f64).clamp(1.0, Self::MAX_FACTOR);
+        let target = ((self.base_kbps as f64 * factor) as u32).min(Self::MAX_KBPS.max(self.base_kbps));
+        if target.abs_diff(self.current) as u64 * 10 > self.current as u64 {
+            self.current = target;
+            return Some(target);
+        }
+        None
+    }
+}
+
 /// An encoded frame on its way to the sending thread.
 struct Outgoing {
     dest: SocketAddr,
@@ -738,8 +814,40 @@ fn send_datagram(socket: &UdpSocket, buf: &[u8], dest: SocketAddr) {
 
 #[cfg(test)]
 mod tests {
-    use super::{FrameClock, auto_bitrate_kbps};
+    use super::{FrameClock, RateMatch, auto_bitrate_kbps};
     use std::time::{Duration, Instant};
+
+    /// Feeds frames `every` apart and returns the encoder's bitrate afterwards.
+    fn rate_after(m: &mut RateMatch, start: Instant, every: Duration, frames: u32) -> (Instant, u32) {
+        let mut t = start;
+        for _ in 0..frames {
+            m.frame(t);
+            t += every;
+        }
+        (t, m.current)
+    }
+
+    #[test]
+    fn a_slow_game_gets_the_bitrate_of_the_stream() {
+        let ms = |n: f64| Duration::from_secs_f64(n / 1000.0);
+        let start = Instant::now();
+        // 40 Mbps at 120 fps, game at 35 fps: about 3.4x per frame
+        let mut m = RateMatch::new(120, 40_000);
+        let (t, kbps) = rate_after(&mut m, start, ms(1000.0 / 35.0), 20);
+        assert!((130_000..=140_000).contains(&kbps), "{kbps}");
+        // Back to full speed: down within a few frames, not a second
+        let (_, kbps) = rate_after(&mut m, t, ms(1000.0 / 120.0), 6);
+        assert_eq!(kbps, 40_000);
+        // 100 Mbps can't go past the H.264 limit
+        let mut m = RateMatch::new(120, 100_000);
+        assert_eq!(rate_after(&mut m, start, ms(1000.0 / 35.0), 20).1, RateMatch::MAX_KBPS);
+        // A still screen (keepalive every 100 ms) stops at 4x
+        let mut m = RateMatch::new(120, 20_000);
+        assert_eq!(rate_after(&mut m, start, ms(100.0), 20).1, 80_000);
+        // Full speed: unchanged
+        let mut m = RateMatch::new(120, 40_000);
+        assert_eq!(rate_after(&mut m, start, ms(1000.0 / 120.0), 20).1, 40_000);
+    }
 
     struct Run {
         /// New pictures sent, and repeats (refresh passes).

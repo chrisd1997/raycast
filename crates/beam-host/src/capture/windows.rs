@@ -361,6 +361,13 @@ impl Capturer for DxgiCapturer {
         Ok(name)
     }
 
+    fn set_hardware_bitrate(&mut self, bitrate_kbps: u32) -> Result<()> {
+        self.gpu.as_mut().context("the GPU encoder isn't running")?.set_bitrate(bitrate_kbps)?;
+        // An encoder remade for a new display size starts at this rate too
+        self.gpu_params.2 = bitrate_kbps;
+        Ok(())
+    }
+
     fn encode_hardware(&mut self, fresh: bool, force_keyframe: bool) -> Result<Option<Encoded>> {
         let Some(latest) = self.latest.clone() else { return Ok(None) };
         let mut gpu = self.gpu.take().context("the GPU encoder isn't running")?;

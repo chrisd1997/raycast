@@ -117,17 +117,30 @@ fn download(mut progress: impl FnMut(u64)) -> Result<std::path::PathBuf> {
 /// Runs the installer elevated and waits. Returns whether Windows needs a restart.
 #[cfg(windows)]
 fn install(path: &std::path::Path) -> Result<bool> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    // Advanced Installer bootstrapper: progress bar only, never reboot on its own.
+    let code = run_elevated(path.as_os_str(), "/exebasicui /qb /norestart", SW_SHOWNORMAL).context("couldn't install the driver")?;
+    match code {
+        0 => Ok(false),
+        3010 => Ok(true), // success, restart required
+        1602 => bail!("the driver installer was cancelled"),
+        other => bail!("the driver installer reported error {other}"),
+    }
+}
+
+/// Runs `file` with `params` as administrator (Windows asks first), waits for
+/// it and returns its exit code.
+#[cfg(windows)]
+pub(crate) fn run_elevated(file: &std::ffi::OsStr, params: &str, show: i32) -> Result<u32> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
     use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
     let verb = wide("runas".as_ref());
-    let file = wide(path.as_os_str());
-    // Advanced Installer bootstrapper: progress bar only, never reboot on its own.
-    let params = wide("/exebasicui /qb /norestart".as_ref());
+    let file = wide(file);
+    let params = wide(params.as_ref());
 
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -135,16 +148,16 @@ fn install(path: &std::path::Path) -> Result<bool> {
     info.lpVerb = verb.as_ptr();
     info.lpFile = file.as_ptr();
     info.lpParameters = params.as_ptr();
-    info.nShow = SW_SHOWNORMAL;
+    info.nShow = show;
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         let err = unsafe { GetLastError() };
         if err == ERROR_CANCELLED {
-            bail!("the Windows prompt was declined, so nothing was installed");
+            bail!("the Windows prompt was declined, so nothing changed");
         }
-        bail!("couldn't start the driver installer (Windows error {err})");
+        bail!("couldn't start it (Windows error {err})");
     }
     if info.hProcess.is_null() {
-        return Ok(false);
+        return Ok(0);
     }
     let mut code = 0u32;
     unsafe {
@@ -152,12 +165,7 @@ fn install(path: &std::path::Path) -> Result<bool> {
         GetExitCodeProcess(info.hProcess, &mut code);
         CloseHandle(info.hProcess);
     }
-    match code {
-        0 => Ok(false),
-        3010 => Ok(true), // success, restart required
-        1602 => bail!("the driver installer was cancelled"),
-        other => bail!("the driver installer reported error {other}"),
-    }
+    Ok(code)
 }
 
 #[cfg(not(windows))]

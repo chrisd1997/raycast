@@ -12,6 +12,8 @@
 
 mod audio;
 mod capture;
+#[cfg(windows)]
+mod compose;
 mod convert;
 mod encoder;
 mod input;
